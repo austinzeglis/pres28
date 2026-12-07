@@ -53,7 +53,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .row.thin .nm { color: var(--ink3); font-weight: 400; }
 .st { font: 400 10.5px var(--cond); color: var(--ink2); white-space: nowrap; }
 .st.building, .st.declared { color: var(--ink); font-weight: 600; }
-.st.mentioned { color: transparent; }
+.st.mentioned { color: var(--ink3); }
 .st.said_no { font-style: italic; }
 .num { font: 400 11.5px var(--mono); text-align: right; white-space: nowrap; }
 .num.sc { font-weight: 500; color: var(--ink); }
@@ -213,7 +213,6 @@ tr.total td { font-weight: 600; border-bottom: 0; }
   .head .st-h { display: none; }
   /* Status moves under the name, so phones still show it. */
   .row { height: auto; min-height: 25px; padding: 3px 0; }
-  .row .st.mentioned { display: none; }
   .row > * { grid-row: 1 / span 2; }
   .row > :nth-child(1) { grid-column: 1; }
   .row > .nm { grid-column: 2; grid-row: 1; }

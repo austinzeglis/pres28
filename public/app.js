@@ -1,4 +1,4 @@
-import { buildMatchup, hashSeed, simulate } from "./sim.js?v=18";
+import { buildMatchup, hashSeed, simulate } from "./sim.js?v=19";
 
 const app = document.getElementById("app");
 const tip = document.getElementById("tip");
@@ -52,7 +52,7 @@ function rowHtml(r) {
   return `<a class="row grid${r.thin ? " thin" : ""}" href="/p/${r.id}" data-id="${r.id}">
     <span class="rk">${r.rank}</span>
     <span class="nm">${esc(r.name)}${r.on_list ? "" : "<sup>+</sup>"}</span>
-    <span class="st ${r.status}">${STATUS[r.status]}</span>
+    <span class="st ${r.status || "mentioned"}">${STATUS[r.status] || STATUS.mentioned}</span>
     <span class="bio">${r.age ?? "–"}</span>
     <span class="bio">${esc(r.state ?? "–")}</span>
     <span class="plot"><i class="bar" style="width:${r.score}%"></i></span>
@@ -483,7 +483,7 @@ const answers = new Map();
 
 function startWorker() {
   if (match.worker) return match.worker;
-  match.worker = new Worker("/simworker.js?v=18", { type: "module" });
+  match.worker = new Worker("/simworker.js?v=19", { type: "module" });
   match.worker.onmessage = ({ data }) => answers.get(data.key)?.(data.result);
   match.worker.onerror = (e) => {
     console.error("simulation thread", e.message);
