@@ -1,4 +1,4 @@
-import { buildMatchup, hashSeed, simulate } from "./sim.js?v=20";
+import { buildMatchup, hashSeed, simulate } from "./sim.js?v=21";
 
 const app = document.getElementById("app");
 const tip = document.getElementById("tip");
@@ -10,7 +10,7 @@ const PARTY = { D: "Democrats", R: "Republicans" };
 const COLOR = { D: "#2b63b5", R: "#c8402f", poly: "#00856b", kalshi: "#c26a12" };
 const REFRESH_MS = 5 * 60 * 1000;
 
-const state = { board: null, feed: { 2028: null, all: null }, personFeed: new Map(), scope: "2028", party: "", who: "", more: { D: false, R: false } };
+const state = { board: null, feed: { 2028: null, all: null }, personFeed: new Map(), scope: "2028", party: "", who: "" };
 
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 // Links come from outside feeds, so only ordinary web addresses are used as links.
@@ -49,11 +49,10 @@ const hideTip = () => { tip.hidden = true; };
 // ---------- home ----------
 
 // Chance of nomination, in percent.
-const chanceText = (x) => (x == null ? "–" : x >= 10 ? x.toFixed(0) : x >= 0.1 ? x.toFixed(1) : "<0.1");
+const chanceText = (x) => (x == null ? "–" : x >= 10 ? `${x.toFixed(0)}%` : x >= 0.1 ? `${x.toFixed(1)}%` : "<0.1%");
 const pointsText = (x) => (x == null ? "" : Math.abs(x) < 0.05 ? "0" : `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(1)}`);
 // Both boards share one scale, so equal bars mean equal chances.
 const barScale = () => Math.max(50, ...["D", "R"].flatMap((p) => state.board[p].rows.map((r) => r.chance ?? 0)));
-const SHOWN_FROM = 1; // percent; anyone below sits behind "more"
 
 function rowHtml(r, scale) {
   return `<a class="row grid${r.chance == null ? " thin" : ""}" href="/p/${r.id}" data-id="${r.id}">
@@ -71,8 +70,6 @@ function rowHtml(r, scale) {
 function boardHtml(party) {
   const { rows } = state.board[party];
   const scale = barScale();
-  const main = rows.filter((r) => (r.chance ?? 0) >= SHOWN_FROM);
-  const rest = rows.slice(main.length);
   return `<section class="board ${party}">
     <h2><i class="swatch"></i>${PARTY[party]}</h2>
     <div class="grid head">
@@ -81,8 +78,7 @@ function boardHtml(party) {
       <span></span>
       <span class="num">Chance</span><span class="num">7d</span>
     </div>
-    ${main.map((r) => rowHtml(r, scale)).join("")}
-    ${rest.length ? (state.more[party] ? rest.map((r) => rowHtml(r, scale)).join("") + `<button class="more" data-more="${party}">Fewer</button>` : `<button class="more" data-more="${party}">${rest.length} more</button>`) : ""}
+    ${rows.map((r) => rowHtml(r, scale)).join("")}
   </section>`;
 }
 
@@ -385,7 +381,7 @@ function drawPerson(row) {
         <div class="links">${links}</div>
       </div>
       <div class="big">
-        <div class="n">${row?.chance != null ? `${chanceText(row.chance)}%` : "–"}</div>
+        <div class="n">${row?.chance != null ? chanceText(row.chance) : "–"}</div>
         <div class="l">${row ? `#${row.rank} of ${state.board[p.party].rows.length} ${PARTY[p.party]}` : "Not followed now"}</div>
       </div>
     </div>
@@ -397,7 +393,7 @@ function drawPerson(row) {
             <tr><td>Markets</td><td class="r mono">${m == null ? "–" : m.toFixed(2)}</td><td class="r mono">${Math.round((1 - pool.polls - pool.attention) * 100)}</td><td class="r mono"></td></tr>
             <tr><td>Polls</td><td class="r mono">${pl == null ? "–" : pl.toFixed(2)}</td><td class="r mono">${Math.round(pool.polls * 100)}</td><td class="r mono">${factor(row?.pollFactor)}</td></tr>
             <tr><td>Attention</td><td class="r mono">${a == null ? "–" : a.toFixed(2)}</td><td class="r mono">${Math.round(pool.attention * 100)}</td><td class="r mono">${factor(row?.attentionFactor)}</td></tr>
-            <tr class="total"><td>Chance</td><td></td><td></td><td class="r mono">${row?.chance != null ? `${chanceText(row.chance)}%` : "–"}</td></tr>
+            <tr class="total"><td>Chance</td><td></td><td></td><td class="r mono">${row?.chance != null ? chanceText(row.chance) : "–"}</td></tr>
           </tbody></table>
         </section>
         <section class="section"><h3>Followed because</h3>
@@ -499,7 +495,7 @@ const answers = new Map();
 
 function startWorker() {
   if (match.worker) return match.worker;
-  match.worker = new Worker("/simworker.js?v=20", { type: "module" });
+  match.worker = new Worker("/simworker.js?v=21", { type: "module" });
   match.worker.onmessage = ({ data }) => answers.get(data.key)?.(data.result);
   match.worker.onerror = (e) => {
     console.error("simulation thread", e.message);
@@ -818,14 +814,6 @@ document.addEventListener("click", async (e) => {
   const tab = e.target.closest("[data-tab]");
   const range = e.target.closest("[data-range]");
   if (e.target.closest("[data-run]")) { runMatchup(); return; }
-  const more = e.target.closest("[data-more]");
-  if (more) {
-    state.more[more.dataset.more] = !state.more[more.dataset.more];
-    const y = window.scrollY;
-    drawHome();
-    window.scrollTo(0, y);
-    return;
-  }
   if (e.target.closest("[data-reset]")) {
     match.settings = { ...DEFAULT_SETTINGS };
     drawControls();
@@ -926,7 +914,7 @@ document.addEventListener("mousemove", (e) => {
   const v = (x, s = "%") => (x == null ? "–" : `${x.toFixed(1)}${s}`);
   const f = (x) => (x == null || x === 1 ? "–" : `×${x.toFixed(2)}`);
   showTip(`<b>${esc(lookup.name)}</b><div class="kv">
-    <span>Chance</span><span>${lookup.chance == null ? "–" : `${chanceText(lookup.chance)}%`}</span>
+    <span>Chance</span><span>${lookup.chance == null ? "–" : chanceText(lookup.chance)}</span>
     <span>7d</span><span>${pointsText(lookup.d7) || "–"}</span>
     <span>Polymarket</span><span>${v(lookup.poly)}</span>
     <span>Kalshi</span><span>${v(lookup.kalshi)}</span>
