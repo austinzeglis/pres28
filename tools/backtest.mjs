@@ -5,13 +5,13 @@
 // Run: node tools/backtest.mjs
 import { readFileSync, writeFileSync } from "node:fs";
 import { simulate } from "../public/sim.js";
-import { buildMap, finishParams, stateLoadings } from "../collect/states_model.mjs";
+import { STRAY, buildMap, finishParams, stateLoadings } from "../collect/states_model.mjs";
+import { HOME_BONUS } from "../collect/candidates.mjs";
 import { fundamentals, PAST_CASES } from "../collect/mood.mjs";
 
 const { national, contests } = JSON.parse(readFileSync("data/states.json", "utf8"));
 const YEARS = [2008, 2012, 2016, 2020, 2024];
 const TESTS = [2016, 2020, 2024];
-const TURBULENCE_DF = 4;
 const DISTRICT_EXTRA = 3.5;
 const rms = (a) => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length);
 
@@ -138,16 +138,17 @@ const DRAWS = 100000;
 
 function runCase(c, stage, fit, options = {}) {
   const asOf = YEARS.filter((y) => y < c.year);
-  const params = finishParams(buildMap(contests, national, asOf, fit.cfg), fit.stray);
+  // The same settings the live model uses (collect/run.mjs, collect/candidates.mjs).
+  const params = finishParams(buildMap(contests, national, asOf, fit.cfg), { ...STRAY, sharedShare: fit.sharedShare });
   params.nationalMean = stage === "final" ? c.finalPolls : fundamentals(national, asOf, c);
-  params.nationalSd = stage === "final" ? 3 : 5.5;
-  params.nationalDf = 5;
-  params.candidateSd = stage === "final" ? 0.5 : 2;
-  params.turbulenceDf = options.turbulenceDf ?? TURBULENCE_DF;
+  params.nationalSd = stage === "final" ? 2.5 : 3.5;
+  params.nationalDf = 6;
+  params.candidateSd = Math.SQRT2 * (stage === "final" ? 0.6 : 1.2);
   if (options.home !== false) {
     for (const pc of params.contests) {
-      if (c.demHome?.includes(pc.parentId)) pc.base += 2;
-      if (c.repHome?.includes(pc.parentId)) pc.base -= 2;
+      const bonus = pc.district ? HOME_BONUS / 2 : HOME_BONUS;
+      if (c.demHome?.includes(pc.parentId)) pc.base += bonus;
+      if (c.repHome?.includes(pc.parentId)) pc.base -= bonus;
     }
   }
   const out = simulate(params, DRAWS, 12345 + c.year);
@@ -167,7 +168,8 @@ for (const stage of ["two years out", "final"]) {
     const fit = fitOn(TESTS.filter((t) => t !== c.year));
     const r = runCase(c, stage, fit);
     const inRange = c.actualEv >= r.out.evLow && c.actualEv <= r.out.evHigh;
-    console.log(`${c.year} ${c.dem} vs ${c.rep}: mood D${r.mood >= 0 ? "+" : ""}${r.mood.toFixed(1)} (actual ${national[c.year]}) | ${c.dem} ${(100 * r.out.demWin).toFixed(1)}%, ${c.rep} ${(100 * r.out.repWin).toFixed(1)}% | EV ${r.out.evMedian} [${r.out.evLow}-${r.out.evHigh}] actual ${c.actualEv} ${inRange ? "inside" : "OUTSIDE"} | share ${fit.sharedShare} stray ${fit.totalStray.toFixed(1)}`);
+    const popIn = national[c.year] >= r.out.popularLow && national[c.year] <= r.out.popularHigh;
+    console.log(`${c.year} ${c.dem} vs ${c.rep}: mood D${r.mood >= 0 ? "+" : ""}${r.mood.toFixed(1)} (actual ${national[c.year]}) | ${c.dem} ${(100 * r.out.demWin).toFixed(1)}%, ${c.rep} ${(100 * r.out.repWin).toFixed(1)}% | EV ${r.out.evMedian} [${r.out.evLow}-${r.out.evHigh}] actual ${c.actualEv} ${inRange ? "inside" : "OUTSIDE"} | popular [${r.out.popularLow.toFixed(1)}, ${r.out.popularHigh.toFixed(1)}] ${popIn ? "inside" : "OUTSIDE"}`);
     console.log(`     contests wrong ${r.wrong.length}/56: ${r.wrong.join(" ")} | state error ${r.rmse.toFixed(1)} | inside 80% range ${(100 * r.inside).toFixed(0)}% | Brier ${r.brier.toFixed(3)}`);
   }
 }
@@ -187,7 +189,7 @@ for (const c of PAST_CASES) {
 }
 
 const final = fitOn(TESTS);
-writeFileSync("data/state_fit.json", JSON.stringify({ ...final, turbulenceDf: TURBULENCE_DF, built: new Date().toISOString() }, null, 1) + "\n");
+writeFileSync("data/state_fit.json", JSON.stringify({ cfg: final.cfg, sharedShare: final.sharedShare, built: new Date().toISOString() }, null, 1) + "\n");
 const check = stateLoadings(contests, final.cfg);
 const corr = (a, b) => check.get(a).reduce((s, x, i) => s + x * check.get(b)[i], 0) * final.sharedShare;
 console.log(`\nFINAL fit on all three: ${JSON.stringify(final.cfg)} share ${final.sharedShare} stray ${final.totalStray.toFixed(2)}`);

@@ -11,12 +11,5 @@
   "regionShare": 0.15
  },
  "sharedShare": 0.4,
- "totalStray": 4.940658531005759,
- "stray": {
-  "sharedStray": 3.124746819823967,
-  "ownStray": 3.8270176419765813,
-  "districtExtra": 3.5
- },
- "turbulenceDf": 4,
- "built": "2026-11-05T21:49:18.621Z"
+ "built": "2026-12-07T21:51:35.528Z"
 }

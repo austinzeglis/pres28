@@ -21,6 +21,9 @@ const SAME_PERSON = {
   "aoc": "alexandria-ocasio-cortez",
   "youngkin": "glenn-youngkin",
   "noem": "kristi-noem",
+  "gregory-bovino": "greg-bovino",
+  "john-neely-kennedy": "john-kennedy",
+  "christ-cristie": "chris-christie",
 };
 
 export function slug(name) {

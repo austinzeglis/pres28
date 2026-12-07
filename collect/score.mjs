@@ -1,7 +1,5 @@
-// The blended strength index. Pure functions: no network, no storage.
+// Nomination chance from markets, polls and attention. Pure functions: no network, no storage.
 import { slug } from "./names.mjs";
-
-export const WEIGHTS = { markets: 0.45, polls: 0.45, attention: 0.1 };
 
 const DAY = 864e5;
 const days = (a, b) => (new Date(b) - new Date(a)) / DAY;
@@ -11,7 +9,9 @@ const MIN_POLLSTERS_FOR_HOUSE = 5;
 const RARELY_POLLED_DOUBT = 1; // one fresh poll's worth
 // Firms that work for one party or usually poll for its side. Their polls count half.
 const PARTISAN_FIRM = /mclaughlin|quantus|cygnal|trafalgar|co\/efficient|insideradvantage|rasmussen|rmg research|lake research|data for progress|public policy polling|gqr|blueprint/i;
-const NOT_A_PERSON = /^(others?|someone|somebody|some other|another|undecided|unsure|not sure|none|no one|nobody|neither|don.?t know|dk|refused|prefer not|would not|wouldn.?t|i would|no answer|skipped|write.?in)\b/i;
+const NOT_A_PERSON = /^(others?|someone|somebody|some other|another|undecided|unsure|not sure|none|no one|nobody|neither|(i )?don.?t know|dk|refused|prefer not|would not|wouldn.?t|i would|no answer|skipped|write.?in)\b/i;
+// Two names run together by a table that lost a line break.
+const TWO_PEOPLE = /^([A-Z][a-z]+ ){2,}[A-Z][a-z]+ [A-Z][a-z]+ [A-Z]/;
 
 // ---------- polls ----------
 
@@ -22,7 +22,7 @@ export function cleanPolls(rows) {
   for (const r of rows) {
     const answers = (typeof r.answers === "string" ? JSON.parse(r.answers) : r.answers)
       // A lone surname can't be pinned on anyone unless it's a known alias, which has a hyphen by then.
-      .filter((a) => !NOT_A_PERSON.test(a.choice) && a.pct >= 0 && slug(a.choice).includes("-"));
+      .filter((a) => !NOT_A_PERSON.test(a.choice) && !TWO_PEOPLE.test(a.choice) && a.pct >= 0 && slug(a.choice).includes("-"));
     if (answers.length < 2) continue;
     // Offered and at 0% is real information, and it needs a value above zero to fit.
     const floored = (a) => Math.max(a.pct, ZERO_READS_AS);
@@ -154,7 +154,14 @@ export function pollShares(polls, party, day, { house = true } = {}) {
   return fitStrengths(withoutHouseEffects(active, first));
 }
 
-// ---------- blending ----------
+// ---------- nomination chance ----------
+
+// Fixed weights for a logarithmic pool: chance is proportional to
+//   market^(1 - polls - attention) * pollShare^polls * attentionShare^attention.
+// Markets already price polls and news, so they carry most of the weight. The other two
+// can only nudge, and the weights never change from run to run.
+export const POOL = { polls: 0.15, attention: 0.05 };
+const FLOOR = 1e-4; // a share of zero would make any pool zero
 
 // Each market's prices become shares, which removes the extra that prices add up to.
 export function marketShares(rows) {
@@ -188,24 +195,37 @@ export function attentionShares(people, wiki, news) {
   }));
 }
 
-// With both polls and markets, they get their weights. With one, it stands in for
-// the other. With neither, only attention counts, which keeps the name low and marks it thin.
-export function blend(m, p, a) {
-  const { markets, polls, attention } = WEIGHTS;
-  if (m != null && p != null) return markets * m + polls * p + attention * a;
-  if (m != null || p != null) return (markets + polls) * (m ?? p) + attention * a;
-  return attention * a;
+// A share measured over some people, put on the market's scale for those same people,
+// so it can only move market share around within that group.
+function onMarketScale(shares, market) {
+  const ids = Object.keys(shares).filter((id) => market[id] > 0);
+  const own = ids.reduce((s, id) => s + shares[id], 0);
+  const mkt = ids.reduce((s, id) => s + market[id], 0);
+  if (!(own > 0)) return {};
+  return Object.fromEntries(ids.map((id) => [id, (shares[id] * mkt) / own]));
 }
 
-// Ranks one party. inputs: { id: { m, p, a } }
-export function rankParty(inputs) {
-  const rows = Object.entries(inputs).map(([id, x]) => ({ id, ...x, blend: blend(x.m, x.p, x.a ?? 0) }));
-  rows.sort((a, b) => b.blend - a.blend || a.id.localeCompare(b.id));
-  const top = rows[0]?.blend || 1;
-  rows.forEach((r, i) => {
-    r.rank = i + 1;
-    r.score = (100 * r.blend) / top;
-    r.thin = r.m == null && r.p == null;
-  });
-  return { rows, top };
+// Chance of being the nominee, for everyone with a market price. market, polls and
+// attention map id -> share. Anyone without a poll or attention reading keeps their
+// market share for that part. Returns id -> { chance, pollFactor, attentionFactor }.
+export function nominationChance(market, polls, attention) {
+  const p = onMarketScale(polls, market);
+  const a = onMarketScale(attention, market);
+  const raw = {};
+  for (const [id, q] of Object.entries(market)) {
+    if (!(q > 0)) continue;
+    const pf = p[id] == null ? 1 : (Math.max(p[id], FLOOR) / q) ** POOL.polls;
+    const af = a[id] == null ? 1 : (Math.max(a[id], FLOOR) / q) ** POOL.attention;
+    raw[id] = { q, pf, af, v: q * pf * af };
+  }
+  const total = Object.values(raw).reduce((s, x) => s + x.v, 0) || 1;
+  return Object.fromEntries(Object.entries(raw).map(([id, x]) => [id, { chance: x.v / total, pollFactor: x.pf, attentionFactor: x.af }]));
+}
+
+// Ranks one party's members: chance first, then attention for anyone unpriced.
+export function rankParty(members, chance, attention) {
+  const rows = members.map((id) => ({ id, chance: chance[id]?.chance ?? null, a: attention[id] ?? 0 }));
+  rows.sort((x, y) => (y.chance ?? -1) - (x.chance ?? -1) || y.a - x.a || x.id.localeCompare(y.id));
+  rows.forEach((r, i) => { r.rank = i + 1; });
+  return rows;
 }

@@ -55,9 +55,10 @@ function studentT(normal, df) {
 }
 
 // params: { nationalMean, nationalSd, nationalDf, candidateSd, nRef, factorSd: [..], districtShare,
-//   contests: [{ id, ev, base, sigma, load: [..], parent: index|null, weight }] }
+//   realign: { chance, scale }, contests: [{ id, ev, base, sigma, load: [..], parent: index|null, weight }] }
 export function simulate(params, draws = 100000, seed = 1) {
-  const normal = normals(rng(seed));
+  const random = rng(seed);
+  const normal = normals(random);
   const { contests, factorSd } = params;
   const n = contests.length;
   const k = factorSd.length;
@@ -79,7 +80,9 @@ export function simulate(params, draws = 100000, seed = 1) {
   for (let d = 0; d < draws; d++) {
     const N = params.nationalMean + params.nationalSd * studentT(normal, params.nationalDf) + params.candidateSd * normal();
     // Some years rearrange the map far more than others, as 2016 did.
-    const turbulence = params.turbulenceDf ? Math.sqrt((params.turbulenceDf - 2) / chiSquare(normal, params.turbulenceDf)) : 1;
+    const turbulence = params.realign
+      ? (random() < params.realign.chance ? params.realign.scale : 1)
+      : params.turbulenceDf ? Math.sqrt((params.turbulenceDf - 2) / chiSquare(normal, params.turbulenceDf)) : 1;
     for (let j = 0; j < k; j++) f[j] = factorSd[j] * turbulence * normal();
 
     let ev = 0;
@@ -198,7 +201,7 @@ export function buildMatchup(model, demId, repId, settings = {}) {
     const homeState = (who, sign) => {
       if (who.home?.includes(c.parentId)) return sign * (c.district ? who.homeBonus * 0.5 : who.homeBonus);
       const mine = who.home?.map((h) => model.map.contests.find((x) => x.id === h)?.division);
-      return mine?.includes(c.division) ? sign * 0.4 : 0;
+      return mine?.includes(c.division) ? sign * (model.map.regionBonus ?? 0.4) : 0;
     };
     base += homeState(dem, 1) + homeState(rep, -1);
     if (!c.district) {
@@ -223,6 +226,7 @@ export function buildMatchup(model, demId, repId, settings = {}) {
       nRef: model.map.nRef,
       factorSd: model.map.factorSd,
       districtShare: model.map.districtShare,
+      realign: model.map.realign ?? null,
       turbulenceDf: model.map.turbulenceDf,
       contests,
     },

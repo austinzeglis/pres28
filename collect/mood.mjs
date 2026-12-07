@@ -27,9 +27,11 @@ export function fundamentals(national, asOfYears, { midterm, generic, netApprova
   return mood;
 }
 
-// How the three reads of the mood combine. Weights are spread over whichever exist.
+// How the three reads of the mood combine. The party markets anchor it: they price
+// everything public, including the other two. Weights are spread over whichever exist.
+export const MOOD_WEIGHT = { markets: 0.6, fundamentals: 0.25, polls: 0.15 };
 export function blendMood(reads) {
-  const WEIGHT = { fundamentals: 0.4, markets: 0.4, polls: 0.2 };
+  const WEIGHT = MOOD_WEIGHT;
   const have = Object.keys(WEIGHT).filter((k) => reads[k] != null);
   const total = have.reduce((s, k) => s + WEIGHT[k], 0);
   const pieces = have.map((k) => ({ key: k, weight: WEIGHT[k] / total, value: (reads[k] * WEIGHT[k]) / total }));

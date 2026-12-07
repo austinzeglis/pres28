@@ -109,19 +109,26 @@ export function buildMap(allContests, national, asOfYears, cfg) {
   return { contests, nRef };
 }
 
-// Each contest's total stray is split between a shared part, with similar states
-// moving together, and a part only that state feels.
-export function finishParams(map, { sharedStray, ownStray, districtExtra }) {
+// How far states stray from the national swing, measured on 2012-2024 with each year's
+// leans built only from earlier elections (EV-weighted error): 3.8 in 2012 (one prior year
+// to go on), 6.8 in 2016, 2.6 in 2020, 3.1 in 2024. So a normal year strays about 3 points,
+// and one year in five rearranges the map like 2016, at a bit over twice that.
+export const STRAY = { normal: 3.0, realignChance: 0.2, realignScale: 2.2, sharedShare: 0.4, districtExtra: 3.5 };
+
+// Each contest's stray is split between a shared part, with similar states moving
+// together, and a part only that state feels.
+export function finishParams(map, stray = STRAY) {
   const byId = new Map(map.contests.map((c, i) => [c.id, i]));
   const k = map.contests[0].unit.length;
   return {
     nRef: map.nRef,
-    factorSd: Array(k).fill(sharedStray),
+    factorSd: Array(k).fill(stray.normal * Math.sqrt(stray.sharedShare)),
     districtShare: 0.8,
+    realign: { chance: stray.realignChance, scale: stray.realignScale },
     contests: map.contests.map((c) => ({
       ...c,
       load: c.unit,
-      sigma: c.district ? districtExtra : ownStray,
+      sigma: c.district ? stray.districtExtra : stray.normal * Math.sqrt(1 - stray.sharedShare),
       parent: c.district ? byId.get(c.parentId) : null,
     })),
   };
