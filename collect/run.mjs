@@ -5,7 +5,8 @@ import { readFileSync } from "node:fs";
 import { buildMatcher, fold, recordMatches, slug } from "./names.mjs";
 import { fetchResults2026 } from "./results2026.mjs";
 import { parseMatchups, parseStatePolls, parseWikiPolls } from "./wikipolls.mjs";
-import { INELIGIBLE, REGION_BONUS, buildPeople, pollEdges } from "./candidates.mjs";
+import { INELIGIBLE, REGION_BONUS, buildPeople, genericNominee, pollEdges } from "./candidates.mjs";
+import { pollsterRating } from "./pollsters.mjs";
 import { BANK_RULES, parseCandidateSections, updateBank } from "./bank.mjs";
 import { STRAY, buildMap, finishParams } from "./states_model.mjs";
 import { blendMood, fundamentals } from "./mood.mjs";
@@ -17,24 +18,28 @@ if (!INGEST_URL || !INGEST_KEY) throw new Error("INGEST_URL and INGEST_KEY are r
 
 const feeds = JSON.parse(readFileSync("data/feeds.json", "utf8")).feeds;
 
-// Everyone the collector has a record for. data/roster.json only seeds name-matching
-// details; who is followed now is decided by the bank (collect/bank.mjs) from sources.
-const people = new Map(JSON.parse(readFileSync("data/roster.json", "utf8")).map((p) => [p.id, p]));
+// Everyone the collector has a record for, as stored. Who is followed now is decided by the
+// bank (collect/bank.mjs) from sources; each record's facts come from Wikidata.
+const people = new Map();
+const LEGACY_FIELDS = ["keys", "match", "guard", "list", "on_list", "discovered"];
 const loadStored = async (path) => {
   const res = await fetch(`${INGEST_URL}/export/${path}`, { headers: { authorization: `Bearer ${INGEST_KEY}` } }).catch(() => null);
   return res?.ok ? res.json() : null;
 };
-for (const p of (await loadStored("people")) ?? []) people.set(p.id, { ...people.get(p.id), ...p });
+for (const p of (await loadStored("people")) ?? []) {
+  for (const f of LEGACY_FIELDS) delete p[f];
+  people.set(p.id, p);
+}
 let bank = (await loadStored("snapshot/bank"))?.members ?? null;
 let roster = [];
 let matchPeople = () => [];
+// Surnames of people who can't be followed but fill the news, so a lone surname isn't pinned
+// on someone who shares it.
+const SHARED_SURNAMES = Object.keys(INELIGIBLE).map((id) => id.split("-").at(-1));
 function useBank(members) {
   bank = members;
-  // Until the first bank run, the old list stands in, so nothing goes quiet.
-  roster = members
-    ? [...people.values()].filter((p) => members[p.id]?.active).map((p) => ({ keys: [], match: [p.name], ...p, party: members[p.id].party }))
-    : [...people.values()].filter((p) => p.on_list || p.discovered);
-  matchPeople = buildMatcher(roster);
+  roster = [...people.values()].filter((p) => (members ? members[p.id]?.active : p.party)).map((p) => ({ ...p, party: members?.[p.id]?.party ?? p.party }));
+  matchPeople = buildMatcher(roster, SHARED_SURNAMES);
 }
 useBank(bank);
 
@@ -42,7 +47,6 @@ const now = new Date();
 const stamp = now.toISOString();
 const today = stamp.slice(0, 10);
 const hourKey = stamp.slice(0, 13);
-const hour = now.getUTCHours();
 
 const BACKFILL_ROWS = +(process.env.BACKFILL_ROWS ?? 35000); // two runs a day stay well under D1's 100,000 writes
 const HISTORY_START = "2024-11-06"; // the day after the last presidential election
@@ -292,9 +296,17 @@ async function googleNews(query) {
   return parseFeed(await getText(u, { timeout: 12000, tries: 2 }));
 }
 
+// Each run searches the people searched longest ago, the higher chance first among equals,
+// so everyone comes round every couple of days however often the collector runs.
+const GNEWS_PEOPLE_PER_RUN = 12;
+
 async function taskGoogleNews() {
-  // Each person once a day, spread over the hours, plus the general searches every hour.
-  const slice = roster.filter((_, i) => i % 24 === hour);
+  const searched = (await exportJson("snapshot/gnews").catch(() => null)) ?? {};
+  const board = await exportJson("snapshot/board").catch(() => null);
+  const chance = new Map(["D", "R"].flatMap((p) => board?.[p]?.rows ?? []).map((r) => [r.id, r.chance ?? 0]));
+  const slice = [...roster]
+    .sort((a, b) => (searched[a.id] ?? "").localeCompare(searched[b.id] ?? "") || (chance.get(b.id) ?? 0) - (chance.get(a.id) ?? 0) || a.id.localeCompare(b.id))
+    .slice(0, GNEWS_PEOPLE_PER_RUN);
   const items = new Map();
   let failures = 0;
   const queries = [
@@ -307,6 +319,7 @@ async function taskGoogleNews() {
         const it = toItem(raw, "gnews", "Google News", forced);
         if (it) items.set(it.id, it);
       }
+      if (forced.length) searched[forced[0]] = stamp;
     } catch {
       failures++;
     }
@@ -315,6 +328,7 @@ async function taskGoogleNews() {
   if (failures === queries.length) throw new Error(`all ${failures} Google News searches failed`);
   const rows = [...items.values()];
   await send("items", rows);
+  await send("snapshots", [{ key: "gnews", json: JSON.stringify(searched), updated: stamp }], 1);
   return { rows: rows.length, note: `${queries.length - failures}/${queries.length} searches ok` };
 }
 
@@ -552,8 +566,7 @@ async function taskBackfill() {
 // Wikipedia's 2028 primaries pages (declared, exploring, interested, speculated, declined;
 // each entry needs two reliable sources). The rules are in collect/bank.mjs.
 const STATE_IDS = new Map(JSON.parse(readFileSync("data/states.json", "utf8")).contests.filter((c) => !c.district).map((c) => [c.name, c.id]));
-const STATE_NAME_RE = new RegExp(`\\b(${[...STATE_IDS.keys()].sort((a, b) => b.length - a.length).join("|")})\\b`);
-const homeFromText = (text) => STATE_IDS.get(text?.match(STATE_NAME_RE)?.[1]) ?? null;
+const STATE_NAME_RE = new RegExp(`\\b(${[...STATE_IDS.keys()].sort((a, b) => b.length - a.length).join("|")})\\b(?! City|,? D\\.?C)`);
 
 async function taskBank() {
   if (!markets.poly.length) await loadPoly();
@@ -602,32 +615,33 @@ async function taskBank() {
       const s = sig(id, party, r.name);
       s.party = party;
       s.wiki = r.status;
+      s.wikiDate = r.date;
     }
   }
 
   const next = updateBank(bank ?? {}, signals, today, new Set(Object.keys(INELIGIBLE)));
   for (const [id, e] of Object.entries(next)) e.name = people.get(id)?.name ?? names.get(id) ?? bank?.[id]?.name ?? id;
 
-  // Records for anyone followed who is new, or whose record predates a field the model uses.
+  // Wikidata facts for anyone followed who is new, whose record lacks a field, or whose facts
+  // are a month old (offices change).
   const active = Object.keys(next).filter((id) => next[id].active);
-  const needs = active.filter((id) => !people.has(id) || people.get(id).politician === undefined || (!people.get(id).wiki && !people.get(id).looked));
+  const stale = (p) => !p.looked || addDays(p.looked, LOOKUP_EVERY_DAYS) <= today;
+  const needs = active.filter((id) => !people.has(id) || people.get(id).offices === undefined || people.get(id).aliases === undefined || stale(people.get(id)));
   const lookupName = (id) => listed.get(id)?.title ?? people.get(id)?.wiki ?? next[id].name;
   const details = needs.length ? await lookupPeople(needs.map(lookupName)) : null;
-  const facts = JSON.parse(readFileSync("data/candidates.json", "utf8")).people;
   const changed = [];
   for (const id of active) {
     const was = people.get(id);
-    const p = { keys: [], match: [next[id].name], guard: null, ...was, id, name: was?.name ?? next[id].name, party: next[id].party };
+    const p = { ...was, id, name: was?.name ?? next[id].name, party: next[id].party };
     if (needs.includes(id)) Object.assign(p, Object.fromEntries(Object.entries(details(lookupName(id))).filter(([k, v]) => v != null || p[k] === undefined)), { looked: today });
-    const listedHome = STATE_IDS.get(listed.get(id)?.home ?? "") ?? null;
-    const home = listedHome ?? facts[id]?.home?.[0] ?? homeFromText(p.desc);
+    const home = officeHome(p) ?? (listed.get(id)?.homes ?? []).map((h) => STATE_IDS.get(h)).find(Boolean) ?? null;
     if (!was || needs.includes(id) || home !== p.home) {
       p.home = home;
       changed.push(p);
     }
     people.set(id, p);
   }
-  if (changed.length) await send("people", changed.map((p) => ({ id: p.id, name: p.name, party: p.party, on_list: 0, data: JSON.stringify(p) })));
+  if (changed.length) await send("people", changed.map((p) => ({ id: p.id, name: p.name, party: p.party, data: JSON.stringify(p) })));
   await send("snapshots", [{ key: "bank", json: JSON.stringify({ updated: stamp, rules: R, members: next }), updated: stamp }], 1);
   const before = new Set(Object.keys(bank ?? {}).filter((id) => bank[id].active));
   const joined = active.filter((id) => !before.has(id));
@@ -658,7 +672,7 @@ async function lookupPeople(names) {
   const found = new Map();
   const titles = [...new Set(titleOf.values())];
   for (let i = 0; i < titles.length; i += 50) {
-    const q = new URLSearchParams({ action: "wbgetentities", sites: "enwiki", titles: titles.slice(i, i + 50).join("|"), props: "claims|descriptions|sitelinks", sitefilter: "enwiki", languages: "en", format: "json" });
+    const q = new URLSearchParams({ action: "wbgetentities", sites: "enwiki", titles: titles.slice(i, i + 50).join("|"), props: "claims|descriptions|sitelinks|aliases", sitefilter: "enwiki", languages: "en", format: "json" });
     const data = await getJson(`https://www.wikidata.org/w/api.php?${q}`);
     for (const e of Object.values(data.entities ?? {})) {
       const title = e.sitelinks?.enwiki?.title;
@@ -669,21 +683,63 @@ async function lookupPeople(names) {
     const v = e?.claims?.[prop]?.find((c) => c.rank !== "deprecated")?.mainsnak?.datavalue?.value;
     return typeof v === "string" ? v : v?.time ?? null;
   };
+  const day = (t) => t?.slice(1, 11) ?? null;
+  const itemOf = (snak) => snak?.datavalue?.value?.id ?? null;
+  // Offices held (P39), with the seat's district where there is one (P768), newest first.
+  const officesOf = (e) => (e?.claims?.P39 ?? [])
+    .filter((c) => c.rank !== "deprecated" && itemOf(c.mainsnak))
+    .map((c) => ({ q: itemOf(c.mainsnak), where: itemOf(c.qualifiers?.P768?.[0]), start: day(c.qualifiers?.P580?.[0]?.datavalue?.value?.time), end: day(c.qualifiers?.P582?.[0]?.datavalue?.value?.time) }))
+    .sort((a, b) => (b.start ?? "").localeCompare(a.start ?? ""));
+  const labels = new Map();
+  const wanted = [...new Set([...found.values()].flatMap((e) => [...officesOf(e).flatMap((o) => [o.q, o.where]), ...(e.claims?.P102 ?? []).map((c) => itemOf(c.mainsnak))]).filter(Boolean))];
+  for (let i = 0; i < wanted.length; i += 50) {
+    const q = new URLSearchParams({ action: "wbgetentities", ids: wanted.slice(i, i + 50).join("|"), props: "labels", languages: "en", format: "json" });
+    const data = await getJson(`https://www.wikidata.org/w/api.php?${q}`);
+    for (const e of Object.values(data.entities ?? {})) if (e.labels?.en) labels.set(e.id, e.labels.en.value);
+  }
   return (name) => {
     const title = titleOf.get(name);
     const e = found.get(title);
+    const party = (e?.claims?.P102 ?? []).filter((c) => !c.qualifiers?.P582).map((c) => labels.get(itemOf(c.mainsnak)) ?? "").join(" ");
     return {
       wikidata: e?.id ?? null, wiki: e ? title : null, desc: e?.descriptions?.en?.value ?? null, photo: e ? photos.get(title) ?? null : null,
       dob: claim(e, "P569")?.slice(1, 11) ?? null, bluesky: claim(e, "P12361"), youtube: claim(e, "P2397"), x: claim(e, "P2002"), site: claim(e, "P856"),
       // Wikidata lists "politician" (Q82955) among their occupations.
       politician: e ? (e.claims?.P106 ?? []).some((c) => c.mainsnak?.datavalue?.value?.id === "Q82955") : null,
+      aliases: e ? (e.aliases?.en ?? []).map((a) => a.value) : [],
+      offices: e ? officesOf(e).map((o) => ({ office: labels.get(o.q) ?? null, where: labels.get(o.where) ?? null, start: o.start, end: o.end })).filter((o) => o.office) : [],
+      wikidataParty: /democrat/i.test(party) ? "D" : /republican/i.test(party) ? "R" : null,
     };
   };
 }
 
+// A state named in a label, not a city that shares its name.
+const stateIn = (text) => STATE_IDS.get(text?.match(STATE_NAME_RE)?.[1]) ?? null;
+
+// Job and home state from Wikidata's offices, by one rule for everyone. Their newest office is
+// the one with the latest start date (offices with no dates are often stale, so they only
+// count when nothing is dated). Job: that office, "-elect" before it starts, "Former" once it
+// has ended; with no office, Wikidata's one-line description. Home: that office's state, or
+// where it has none (a national office), the state Wikipedia's candidate list gives.
+const newestOffice = (p) => (p.offices ?? []).find((o) => o.start) ?? p.offices?.[0] ?? null;
+function officeText(o) {
+  const st = !stateIn(o.office) && o.where ? [...STATE_IDS].find(([, id]) => id === stateIn(o.where))?.[0] : null;
+  return st ? `${o.office}, ${st}` : o.office;
+}
+function jobOf(p) {
+  const o = newestOffice(p);
+  if (!o) return p.desc ?? null;
+  if (o.start && o.start > today) return `${officeText(o)}-elect`;
+  return !o.end || o.end > today ? officeText(o) : `Former ${officeText(o)}`;
+}
+const officeHome = (p) => {
+  const o = newestOffice(p);
+  return o ? stateIn(o.office) ?? stateIn(o.where) : null;
+};
+
 // ---------- scoring ----------
 
-const FIXED_JOBS = { "stacey-abrams": "former Georgia state legislator" };
+const LOOKUP_EVERY_DAYS = 30;
 const HISTORY_FIRST_DAY = "2025-07-20"; // both markets are open from here
 const RECOMPUTE_POLLS_EVERY = 7; // days, or when a new poll arrives
 
@@ -701,7 +757,7 @@ async function exportJson(path) {
 // is "mentioned" (followed because markets or polls carry them).
 const statusOf = (id) => {
   const e = bank?.[id];
-  return { status: e?.status ?? "mentioned", since: e?.statusSince ?? null, listed: Boolean(e?.why?.wiki) };
+  return { status: e?.status ?? "mentioned", since: e?.statusSince ?? null, dated: Boolean(e?.statusDated), listed: Boolean(e?.why?.wiki) };
 };
 
 function cleanStates(rows) {
@@ -834,26 +890,6 @@ async function taskRescore() {
     };
   }
 
-  const facts = JSON.parse(readFileSync("data/candidates.json", "utf8")).people;
-  const stateFacts = JSON.parse(readFileSync("data/states.json", "utf8")).contests;
-  const live2026 = await exportJson("snapshot/results2026");
-  const stateNames = new Map(stateFacts.map((c) => [c.id, c]));
-  // The job in the original list goes stale when someone wins or loses.
-  const currentJob = (p) => {
-    if (FIXED_JOBS[p.id]) return FIXED_JOBS[p.id];
-    for (const r of facts[p.id]?.races ?? []) {
-      if (r.year !== 2026) continue;
-      const office = r.office === "G" ? "governor" : "senate";
-      const margin = live2026?.[office]?.[r.state]?.margin ?? stateNames.get(r.state)?.[`${office}26`]?.margin;
-      if (margin == null) continue;
-      const won = p.party === "D" ? margin > 0 : margin < 0;
-      const title = r.office === "G" ? "Governor" : "Senator";
-      const state = stateNames.get(r.state)?.name ?? r.state;
-      if (won && !r.incumbent) return `${title}-elect, ${state}`;
-      if (!won && r.incumbent) return `Outgoing ${title.toLowerCase()}, ${state}`;
-    }
-    return p.list?.currently ?? p.desc ?? null;
-  };
   const snapshots = [
     { key: "inputs", json: JSON.stringify(inputs), updated: stamp },
     { key: "states", json: JSON.stringify(statesSnapshot(statePolls)), updated: stamp },
@@ -866,7 +902,7 @@ async function taskRescore() {
       key: `person:${p.id}`,
       updated: stamp,
       json: JSON.stringify({
-        id: p.id, name: p.name, party: p.party, list: p.list, currently: currentJob(p), dob: p.dob, home: p.home ?? null, wiki: p.wiki, desc: p.desc, photo: p.photo,
+        id: p.id, name: p.name, party: p.party, currently: jobOf(p), dob: p.dob, home: p.home ?? null, wiki: p.wiki, desc: p.desc, photo: p.photo,
         bluesky: p.bluesky, youtube: p.youtube, x: p.x, site: p.site,
         status: statusOf(p.id),
         bank: bank?.[p.id] ? { since: bank[p.id].since, why: bank[p.id].why } : null,
@@ -880,11 +916,11 @@ async function taskRescore() {
         },
         polls: polls
           .filter((x) => x.party === p.party)
-          .map((x) => ({ pollster: x.pollster, end: x.end, pct: x.raw[p.id] ?? null, n: x.n, url: x.url, source: x.source, discounted: x.discounted, field: Object.keys(x.raw).length }))
+          .map((x) => ({ pollster: x.pollster, end: x.end, pct: x.raw[p.id] ?? null, n: x.n, url: x.url, source: x.source, discounted: x.discounted, grade: x.grade, field: Object.keys(x.raw).length }))
           .reverse(),
         statePolls: statePolls
           .filter((x) => x.party === p.party && x.raw[p.id] != null)
-          .map((x) => ({ state: x.state, pollster: x.pollster, end: x.end, pct: x.raw[p.id], n: x.n, url: x.url, field: Object.keys(x.raw).length }))
+          .map((x) => ({ state: x.state, pollster: x.pollster, end: x.end, pct: x.raw[p.id], n: x.n, url: x.url, grade: x.grade, field: Object.keys(x.raw).length }))
           .sort((a, b) => (a.end < b.end ? 1 : -1)),
       }),
     });
@@ -900,13 +936,14 @@ async function taskBoard() {
   const inputs = await exportJson("snapshot/inputs");
   if (!inputs?.D) throw new Error("no inputs yet: rescore has not run");
   const ageOf = (p) => {
-    if (!p?.dob) return p?.list?.age ?? null;
+    if (!p?.dob) return null;
     const born = new Date(`${p.dob}T00:00:00Z`);
     let age = now.getUTCFullYear() - born.getUTCFullYear();
     if (now < new Date(Date.UTC(now.getUTCFullYear(), born.getUTCMonth(), born.getUTCDate()))) age--;
-    return Number.isFinite(age) ? age : p.list?.age ?? null;
+    return Number.isFinite(age) ? age : null;
   };
   const board = { updated: stamp, inputsDay: inputs.day, pool: POOL };
+  const winPrice = (id, kind) => [...markets.poly, ...markets.kalshi].find((m) => m.person === id && m.source === `${kind}_win`)?.value ?? null;
   for (const party of ["D", "R"]) {
     const live = [...markets.poly, ...markets.kalshi].filter((m) => m.source.endsWith(`_nom_${party}`));
     const mkt = marketShares(live);
@@ -930,13 +967,52 @@ async function taskBoard() {
           attentionFactor: c ? Math.round(c.attentionFactor * 1000) / 1000 : null,
           poly: pct(priceOf("poly")), kalshi: pct(priceOf("kalshi")),
           d7: x.chance7 == null || r.chance == null ? null : Math.round((pct(r.chance) - x.chance7) * 10) / 10,
-          status: st.status, statusSince: st.since, since: bank[r.id].since,
+          status: st.status, statusSince: st.since, statusDated: st.dated, since: bank[r.id].since,
+          winPoly: pct(winPrice(r.id, "poly")), winKalshi: pct(winPrice(r.id, "kalshi")),
         };
       }),
     };
+    // Everyone priced but not followed, so the column adds up to 100%.
+    const shown = board[party].rows.reduce((a, r) => a + (r.chance ?? 0), 0);
+    board[party].others = { chance: Math.max(0, Math.round((100 - shown) * 100) / 100) };
   }
+  presidentChances(board, await exportJson("snapshot/model").catch(() => null));
   await send("snapshots", [{ key: "board", json: JSON.stringify(board), updated: stamp }], 1);
-  return { rows: 1, note: `leaders ${board.D.rows[0]?.name} ${board.D.rows[0]?.chance}%, ${board.R.rows[0]?.name} ${board.R.rows[0]?.chance}%` };
+  const presSum = ["D", "R"].reduce((a, p) => a + board[p].rows.reduce((b, r) => b + (r.pres ?? 0), 0) + (board[p].others.pres ?? 0), 0);
+  return { rows: 1, note: `leaders ${board.D.rows[0]?.name} ${board.D.rows[0]?.chance}%, ${board.R.rows[0]?.name} ${board.R.rows[0]?.chance}%; president column sums to ${presSum.toFixed(1)}%` };
+}
+
+// Chance of becoming president = chance of nomination x chance of winning if nominated.
+// Winning if nominated averages the simulated result against each possible opponent,
+// weighted by that opponent's chance of nomination; "Others" is the generic opponent.
+// Someone newer than the last model run is treated as the generic nominee until the next.
+// Both boards' columns, Others included, add to 100%.
+function presidentChances(board, model) {
+  const pairs = model?.pairs;
+  if (!pairs) return;
+  const at = { D: new Map(pairs.D.map((id, i) => [id, i])), R: new Map(pairs.R.map((id, i) => [id, i])) };
+  const idx = (party, id) => at[party].get(id) ?? at[party].get(`others_${party}`);
+  const demWins = (d, r) => pairs.win[idx("D", d)][idx("R", r)];
+  const field = (party) => [
+    ...board[party].rows.filter((r) => r.chance != null).map((r) => ({ id: r.id, nom: r.chance / 100 })),
+    { id: `others_${party}`, nom: board[party].others.chance / 100 },
+  ];
+  const D = field("D");
+  const R = field("R");
+  const ifNominated = (party, id) => party === "D"
+    ? R.reduce((a, r) => a + r.nom * demWins(id, r.id), 0)
+    : D.reduce((a, d) => a + d.nom * (1 - demWins(d.id, id)), 0);
+  for (const party of ["D", "R"]) {
+    for (const r of board[party].rows) {
+      if (r.chance == null) continue;
+      r.ifNominated = Math.round(ifNominated(party, r.id) * 1000) / 10;
+      r.pres = Math.round(r.chance * ifNominated(party, r.id) * 100) / 100;
+    }
+    const o = board[party].others;
+    o.ifNominated = Math.round(ifNominated(party, `others_${party}`) * 1000) / 10;
+    o.pres = Math.round(o.chance * ifNominated(party, `others_${party}`) * 100) / 100;
+  }
+  board.presidentFrom = model.updated;
 }
 
 // ---------- the matchup model ----------
@@ -949,6 +1025,8 @@ const ALL_YEARS = [2008, 2012, 2016, 2020, 2024];
 const MOOD_SD = { far: 3.5, near: 2.5 };
 const MOOD_DF = 6;
 const STATE_2026_PULL = 0.1;
+const PAIR_DRAWS = 10000;
+const PAIR_SEED = 7;
 
 async function recentAverage(all, type, read, days) {
   const rows = all.filter((p) => p.poll_type === type && (now - new Date(p.end_date)) / 864e5 <= days).map(read).filter((x) => x != null);
@@ -1015,9 +1093,16 @@ async function taskModel() {
 
   // Polls of pairings.
   const page = await getJson("https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&page=2028_United_States_presidential_election", { timeout: 30000, tries: 3 });
-  const partyOf = (id) => roster.find((p) => p.id === id)?.party;
+  // Anyone the collector has ever seen (followed now or not) can be placed in a pairing.
+  const partyOf = (id) => bank?.[id]?.party ?? people.get(id)?.party ?? people.get(id)?.wikidataParty;
   const matchups = parseMatchups(page.parse.wikitext["*"], partyOf);
   if (matchups.length < 20) throw new Error(`only ${matchups.length} matchup polls parsed`);
+  // How much each poll counts besides its age: the pollster's grade, halved if sponsored.
+  for (const m of matchups) {
+    const r = pollsterRating(m.pollster);
+    m.grade = r.rated ? r.grade : null;
+    m.quality = Math.round(r.weight * (m.partisan ? 0.5 : 1) * 1000) / 1000;
+  }
 
   // The mood from polling and approval.
   const votehub = await getJson("https://api.votehub.com/polls", { timeout: 40000 });
@@ -1034,7 +1119,7 @@ async function taskModel() {
   }, 45);
 
   const daysLeft = Math.round((new Date(ELECTION_DAY) - now) / 864e5);
-  const people = buildPeople({ roster, matchups, quotes: [...markets.poly, ...markets.kalshi], today, daysLeft });
+  const nominees = buildPeople({ roster, matchups, quotes: [...markets.poly, ...markets.kalshi], today, daysLeft });
 
   const fade = Math.min(1, daysLeft / 730);
   const moodSd = MOOD_SD.near + (MOOD_SD.far - MOOD_SD.near) * fade;
@@ -1051,14 +1136,14 @@ async function taskModel() {
     updated: stamp, election: ELECTION_DAY, daysLeft,
     map: { nRef: map.nRef, factorSd: map.factorSd, districtShare: map.districtShare, realign: map.realign, regionBonus: REGION_BONUS, contests: lightContests },
     mood: { center: fund, sd: moodSd, df: MOOD_DF, fundamentals: fund, market: null, pollLevel, marketShare: party.demShare, modelShare: null, party, generic, netApproval, house2026, pieces: [] },
-    people,
+    people: nominees,
     matchups,
   };
 
   // What national mood makes a typical nomination-weighted pairing match the party markets?
   if (party.demShare) {
     const top = (side) => {
-      const list = [...markets.poly, ...markets.kalshi].filter((m) => m.source.endsWith(`_nom_${side}`) && people[m.person]);
+      const list = [...markets.poly, ...markets.kalshi].filter((m) => m.source.endsWith(`_nom_${side}`) && nominees[m.person]);
       const totals = new Map();
       for (const m of list) totals.set(m.person, (totals.get(m.person) ?? 0) + m.value);
       const sum = [...totals.values()].reduce((a, b) => a + b, 0);
@@ -1096,9 +1181,25 @@ async function taskModel() {
   }
   model.mood.center = Math.round(model.mood.center * 100) / 100;
 
+  // Every pairing of followed people, plus each party's field as one generic opponent: the
+  // share of simulations the Democrat wins (a 269-269 tie counts half). Every pairing uses
+  // the same random draws, so gaps between candidates come from the candidates. The board
+  // turns this into each person's chance of becoming president.
+  const sides = { D: [], R: [] };
+  for (const [id, p] of Object.entries(nominees)) sides[p.party]?.push(id);
+  const field = { ...nominees, others_D: genericNominee("D", daysLeft), others_R: genericNominee("R", daysLeft) };
+  sides.D.push("others_D");
+  sides.R.push("others_R");
+  const forPairs = { ...model, people: field };
+  const win = sides.D.map((d) => sides.R.map((r) => {
+    const res = simulate(buildMatchup(forPairs, d, r).params, PAIR_DRAWS, PAIR_SEED);
+    return Math.round((res.demWin + res.tie / 2) * 1e4) / 1e4;
+  }));
+  model.pairs = { draws: PAIR_DRAWS, D: sides.D, R: sides.R, win };
+
   await send("snapshots", [{ key: "model", json: JSON.stringify(model), updated: stamp }], 1);
   const m = model.mood;
-  return { rows: 1, note: `mood D${m.center >= 0 ? "+" : ""}${m.center} (fundamentals ${m.fundamentals.toFixed(1)}, markets ${m.market?.toFixed(1)}, polls ${m.pollLevel?.toFixed(1)}); likely pairings D ${(100 * (m.modelShare ?? 0)).toFixed(1)}% vs markets ${(100 * (m.marketShare ?? 0)).toFixed(1)}%; ${matchups.length} matchup polls` };
+  return { rows: 1, note: `mood D${m.center >= 0 ? "+" : ""}${m.center} (fundamentals ${m.fundamentals.toFixed(1)}, markets ${m.market?.toFixed(1)}, polls ${m.pollLevel?.toFixed(1)}); likely pairings D ${(100 * (m.modelShare ?? 0)).toFixed(1)}% vs markets ${(100 * (m.marketShare ?? 0)).toFixed(1)}%; ${matchups.length} matchup polls; ${win.length}x${win[0].length} pairings` };
 }
 
 // ---------- upkeep ----------

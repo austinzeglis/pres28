@@ -1,5 +1,6 @@
 // Nomination chance from markets, polls and attention. Pure functions: no network, no storage.
 import { slug } from "./names.mjs";
+import { pollsterRating } from "./pollsters.mjs";
 
 const DAY = 864e5;
 const days = (a, b) => (new Date(b) - new Date(a)) / DAY;
@@ -7,8 +8,6 @@ const ZERO_READS_AS = 0.25;
 const HOUSE_SHRINK = 1; // about one fresh poll's worth of doubt
 const MIN_POLLSTERS_FOR_HOUSE = 5;
 const RARELY_POLLED_DOUBT = 1; // one fresh poll's worth
-// Firms that work for one party or usually poll for its side. Their polls count half.
-const PARTISAN_FIRM = /mclaughlin|quantus|cygnal|trafalgar|co\/efficient|insideradvantage|rasmussen|rmg research|lake research|data for progress|public policy polling|gqr|blueprint/i;
 const NOT_A_PERSON = /^(others?|someone|somebody|some other|another|undecided|unsure|not sure|none|no one|nobody|neither|(i )?don.?t know|dk|refused|prefer not|would not|wouldn.?t|i would|no answer|skipped|write.?in)\b/i;
 // Two names run together by a table that lost a line break.
 const TWO_PEOPLE = /^([A-Z][a-z]+ ){2,}[A-Z][a-z]+ [A-Z][a-z]+ [A-Z]/;
@@ -33,7 +32,9 @@ export function cleanPolls(rows) {
       party: r.subject.includes("Democratic") ? "D" : "R",
       n: r.sample_size ?? 0,
       population: r.population,
-      discounted: Boolean(r.partisan || r.internal || PARTISAN_FIRM.test(r.pollster)),
+      // Sponsored by a party or campaign, or released by one: counts half.
+      discounted: Boolean(r.partisan || r.internal),
+      grade: pollsterRating(r.pollster).rated ? pollsterRating(r.pollster).grade : null, // null: 538 never graded them
       url: r.url,
       source: r.source ?? "votehub",
       state: r.state ?? null,
@@ -78,10 +79,11 @@ function mergeAcrossSources(polls) {
   return kept;
 }
 
+// Recency, sample size, the pollster's grade (collect/pollsters.mjs), sponsorship, population.
 function pollWeight(p, day) {
   const recency = 2 ** (-days(p.end, day) / 60);
   const sample = Math.sqrt(Math.min(p.n || 600, 2000) / 800);
-  return recency * sample * (p.discounted ? 0.5 : 1) * (p.population === "a" ? 0.8 : 1);
+  return recency * sample * pollsterRating(p.pollster).weight * (p.discounted ? 0.5 : 1) * (p.population === "a" ? 0.8 : 1);
 }
 
 // Fits one strength per person where a poll's share is a person's strength over

@@ -12,7 +12,6 @@ import { fundamentals, PAST_CASES } from "../collect/mood.mjs";
 const { national, contests } = JSON.parse(readFileSync("data/states.json", "utf8"));
 const YEARS = [2008, 2012, 2016, 2020, 2024];
 const TESTS = [2016, 2020, 2024];
-const DISTRICT_EXTRA = 3.5;
 const rms = (a) => Math.sqrt(a.reduce((s, x) => s + x * x, 0) / a.length);
 
 const STATE_IDS = contests.filter((c) => !c.district && c.id !== "DC").map((c) => c.id);
@@ -110,14 +109,9 @@ function bestLink(lean, years) {
 function fitOn(years) {
   const lean = bestLean(years);
   const { link, share } = bestLink(lean, years);
-  const errors = years.flatMap((y) => stateErrors(lean, y));
-  const total = rms(errors);
-  return {
-    cfg: { ...lean, ...link },
-    sharedShare: share,
-    totalStray: total,
-    stray: { sharedStray: total * Math.sqrt(share), ownStray: total * Math.sqrt(1 - share), districtExtra: DISTRICT_EXTRA },
-  };
+  // How far states strayed is fixed in STRAY (collect/states_model.mjs); this fit sets only
+  // the leans and which states move together.
+  return { cfg: { ...lean, ...link }, sharedShare: share };
 }
 
 console.log("STATE LINKS: score on the held-out year, higher is better");
@@ -192,5 +186,5 @@ const final = fitOn(TESTS);
 writeFileSync("data/state_fit.json", JSON.stringify({ cfg: final.cfg, sharedShare: final.sharedShare, built: new Date().toISOString() }, null, 1) + "\n");
 const check = stateLoadings(contests, final.cfg);
 const corr = (a, b) => check.get(a).reduce((s, x, i) => s + x * check.get(b)[i], 0) * final.sharedShare;
-console.log(`\nFINAL fit on all three: ${JSON.stringify(final.cfg)} share ${final.sharedShare} stray ${final.totalStray.toFixed(2)}`);
+console.log(`\nFINAL fit on all three: ${JSON.stringify(final.cfg)} share ${final.sharedShare}`);
 console.log(" state links now:", [["PA", "MI"], ["PA", "WI"], ["MI", "WI"], ["IA", "OH"], ["GA", "NC"], ["AZ", "NV"], ["PA", "TX"], ["PA", "CA"]].map(([a, b]) => `${a}-${b} ${corr(a, b).toFixed(2)}`).join(", "));

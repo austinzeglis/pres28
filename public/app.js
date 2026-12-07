@@ -1,4 +1,4 @@
-import { buildMatchup, hashSeed, simulate } from "./sim.js?v=21";
+import { buildMatchup, hashSeed, simulate } from "./sim.js?v=22";
 
 const app = document.getElementById("app");
 const tip = document.getElementById("tip");
@@ -48,27 +48,54 @@ const hideTip = () => { tip.hidden = true; };
 
 // ---------- home ----------
 
-// Chance of nomination, in percent.
+// Chances, in percent.
 const chanceText = (x) => (x == null ? "–" : x >= 10 ? `${x.toFixed(0)}%` : x >= 0.1 ? `${x.toFixed(1)}%` : "<0.1%");
 const pointsText = (x) => (x == null ? "" : Math.abs(x) < 0.05 ? "0" : `${x > 0 ? "+" : "−"}${Math.abs(x).toFixed(1)}`);
 // Both boards share one scale, so equal bars mean equal chances.
 const barScale = () => Math.max(50, ...["D", "R"].flatMap((p) => state.board[p].rows.map((r) => r.chance ?? 0)));
 
+// How old a dated statement is: "4d", "3wk", "5mo", "2yr".
+function sinceText(day) {
+  if (!day) return "";
+  const days = (Date.now() - Date.parse(`${day}T12:00:00Z`)) / 864e5;
+  if (days < 14) return `${Math.max(0, Math.round(days))}d`;
+  if (days < 60) return `${Math.round(days / 7)}wk`;
+  if (days < 365) return `${Math.round(days / 30.44)}mo`;
+  return `${Math.floor(days / 365.25)}yr`;
+}
+const statusText = (r) => {
+  const label = STATUS[r.status] || STATUS.mentioned;
+  return r.status === "said_no" && r.statusDated ? `${label} <span class="age">${sinceText(r.statusSince)}</span>` : label;
+};
+
 function rowHtml(r, scale) {
   return `<a class="row grid${r.chance == null ? " thin" : ""}" href="/p/${r.id}" data-id="${r.id}">
     <span class="rk">${r.rank}</span>
     <span class="nm">${esc(r.name)}</span>
-    <span class="st ${r.status || "mentioned"}">${STATUS[r.status] || STATUS.mentioned}</span>
+    <span class="st ${r.status || "mentioned"}">${statusText(r)}</span>
     <span class="bio">${r.age ?? "–"}</span>
     <span class="bio">${esc(r.state ?? "–")}</span>
     <span class="plot"><i class="bar" style="width:${((r.chance ?? 0) / scale) * 100}%"></i></span>
     <span class="num sc">${chanceText(r.chance)}</span>
+    <span class="num pres">${chanceText(r.pres)}</span>
     <span class="chg${r.d7 != null && Math.abs(r.d7) < 0.05 ? " flat" : ""}">${pointsText(r.d7)}</span>
   </a>`;
 }
 
+// Everyone priced but not followed, so each column adds up to 100%.
+function othersHtml(o, scale) {
+  if (!o) return "";
+  return `<div class="row grid others" data-others>
+    <span class="rk"></span><span class="nm">Others</span><span class="st"></span><span class="bio"></span><span class="bio"></span>
+    <span class="plot"><i class="bar" style="width:${(o.chance / scale) * 100}%"></i></span>
+    <span class="num sc">${chanceText(o.chance)}</span>
+    <span class="num pres">${chanceText(o.pres)}</span>
+    <span class="chg"></span>
+  </div>`;
+}
+
 function boardHtml(party) {
-  const { rows } = state.board[party];
+  const { rows, others } = state.board[party];
   const scale = barScale();
   return `<section class="board ${party}">
     <h2><i class="swatch"></i>${PARTY[party]}</h2>
@@ -76,34 +103,65 @@ function boardHtml(party) {
       <span></span><span></span><span class="st-h">Status</span>
       <span class="bio-h">Age</span><span class="bio-h">State</span>
       <span></span>
-      <span class="num">Chance</span><span class="num">7d</span>
+      <span class="num">Nom</span><span class="num">Pres</span><span class="num chg-h">7d</span>
     </div>
     ${rows.map((r) => rowHtml(r, scale)).join("")}
+    ${othersHtml(others, scale)}
   </section>`;
 }
 
 const TALK = /presiden|white house|nominee|nomination|primary|primaries|caucus|2028 (run|bid|race|field|contender|hopeful|campaign|ticket|speculation|talk|chatter|buzz|field)/i;
 const cleanTitle = (s) => s.title.replace(/\s+-\s+[^-]{2,60}$/, "");
 
+// One story printed by many outlets is one story. Two items are the same story if they share
+// a link, or if their headlines (outlet name and common words removed) share at least 60% of
+// their words and they ran within 48 hours of each other. Each story shows its earliest
+// headline and how many outlets ran it; stories rank by that count, then by newest.
+const SAME_STORY = 0.6;
+const STORY_HOURS = 48;
+const COMMON = new Set("the a an and or of to in on for with at by from as is are was were be been it its this that his her their he she they after over about into says said say new will would could has have had not but than more who what why how when".split(" "));
+const titleWords = (s) => new Set(cleanTitle(s).toLowerCase().replace(/[’']/g, "").replace(/[^a-z0-9]+/g, " ").split(" ").filter((w) => w.length > 1 && !COMMON.has(w)));
+function overlap(a, b) {
+  let shared = 0;
+  for (const w of a) if (b.has(w)) shared++;
+  return shared / (a.size + b.size - shared || 1);
+}
+function clusterStories(rows) {
+  const groups = [];
+  for (const s of rows) {
+    const words = titleWords(s);
+    const at = Date.parse(s.published) || 0;
+    let g = groups.find((x) => x.urls.has(s.url) || (Math.abs(x.at - at) <= STORY_HOURS * 36e5 && overlap(x.words, words) >= SAME_STORY));
+    if (!g) {
+      g = { lead: s, words, at, urls: new Set(), outlets: new Set(), people: new Set() };
+      groups.push(g);
+    }
+    g.urls.add(s.url);
+    g.outlets.add(String(s.source ?? "").toLowerCase());
+    for (const id of s.people ?? []) g.people.add(id);
+    if (at && at < (Date.parse(g.lead.published) || Infinity)) g.lead = s;
+  }
+  return groups
+    .map((g) => ({ ...g.lead, people: [...g.people], outlets: g.outlets.size }))
+    .sort((a, b) => b.outlets - a.outlets || (Date.parse(b.published) || 0) - (Date.parse(a.published) || 0));
+}
+
 function visibleStories() {
   // Someone's own stories go far beyond the newest few hundred.
   const rows = (state.who ? state.personFeed.get(state.who) : state.feed[state.scope]) ?? [];
   const lookup = peopleIndex();
-  const seen = new Set();
-  const out = [];
+  const kept = [];
   for (const s of rows) {
     const people = JSON.parse(s.people ?? "[]");
     if (state.scope === "2028" && !(s.title.includes("2028") || (s.text ?? "").includes("2028")) ) continue;
     if (state.scope === "2028" && !TALK.test(`${s.title} ${s.text ?? ""}`)) continue;
     if (state.party && !people.some((id) => lookup[id]?.party === state.party)) continue;
-    const key = cleanTitle(s).toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push({ ...s, people });
-    if (out.length >= 120) break;
+    kept.push({ ...s, people });
   }
-  return out;
+  return clusterStories(kept).slice(0, 120);
 }
+
+const outletsText = (s) => (s.outlets > 1 ? `<span class="outlets">${s.outlets} outlets</span>` : "");
 
 function peopleIndex() {
   const index = {};
@@ -117,7 +175,7 @@ function storyHtml(s, lookup) {
     return p ? `<button class="who" data-who="${id}"><i class="${p.party}"></i>${esc(p.name.split(" ").slice(-1)[0] === "Jr." ? p.name.split(" ").slice(-2).join(" ") : p.name.split(" ").slice(-1)[0])}</button>` : "";
   }).join("");
   return `<article class="story"><a href="${link(s.url)}" target="_blank" rel="noopener">${esc(cleanTitle(s))}</a>
-    <div class="meta"><span>${esc(s.source)}</span><span>${ago(s.published)}</span>${chips}</div></article>`;
+    <div class="meta"><span>${esc(s.source)}</span><span>${ago(s.published)}</span>${outletsText(s)}${chips}</div></article>`;
 }
 
 function newsBody() {
@@ -160,7 +218,7 @@ function drawHome() {
       <div class="boards-r">${boardHtml("R")}</div>
       <aside class="news"><header><h2>Headlines</h2><div class="tabs"></div></header><div class="stories"></div></aside>
     </main>
-    <footer class="foot">Chance of nomination: markets ${Math.round((1 - w.polls - w.attention) * 100)}, polls ${w.polls * 100}, attention ${w.attention * 100}, log pool · 7d in points · Followed: market ≥1%, 2+ polls, or Wikipedia's candidate lists · Status: <a class="credit" href="https://en.wikipedia.org/wiki/2028_Democratic_Party_presidential_primaries" target="_blank" rel="noopener">Wikipedia</a> · Polls: VoteHub, <a class="credit" href="https://en.wikipedia.org/wiki/Nationwide_opinion_polling_for_the_2028_Democratic_Party_presidential_primaries" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA)</footer>`;
+    <footer class="foot">Nom: chance of nomination; markets ${Math.round((1 - w.polls - w.attention) * 100)}, polls ${w.polls * 100}, attention ${w.attention * 100}, log pool · Pres: Nom × chance of winning if nominated, simulated against each opponent weighted by their Nom · 7d in points · Said no: age of the newest cited source · Poll weights: pollster grade (538), recency, sample · Followed: market ≥1%, 2+ polls, or Wikipedia's candidate lists · Status: <a class="credit" href="https://en.wikipedia.org/wiki/2028_Democratic_Party_presidential_primaries" target="_blank" rel="noopener">Wikipedia</a> · Polls: VoteHub, <a class="credit" href="https://en.wikipedia.org/wiki/Nationwide_opinion_polling_for_the_2028_Democratic_Party_presidential_primaries" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA)</footer>`;
   drawNews();
 }
 
@@ -175,9 +233,28 @@ async function home() {
   drawNews();
 }
 
-// Only redraws when the data really changed, so scrolling and hover aren't disturbed.
+// Pages left open pick up new data: the boards and States page redraw when it changed
+// (keeping the scroll place); the matchup page uses the new model on its next Run.
 async function refresh() {
-  if (document.hidden || location.pathname !== "/") return;
+  if (document.hidden) return;
+  if (location.pathname === "/states") {
+    const fresh = await getJson("/api/states").catch(() => null);
+    if (!fresh || fresh.updated === states.data?.updated) return;
+    const scrollY = window.scrollY;
+    drawStates(fresh);
+    window.scrollTo(0, scrollY);
+    return;
+  }
+  if (location.pathname.startsWith("/matchup")) {
+    const [model, board] = await Promise.all([getJson("/api/model").catch(() => null), getJson("/api/board").catch(() => null)]);
+    if (board) state.board = board;
+    if (model && model.updated !== match.model?.updated) {
+      match.model = model;
+      match.cache.clear();
+    }
+    return;
+  }
+  if (location.pathname !== "/") return;
   const fresh = await getJson("/api/board").catch(() => null);
   if (!fresh || fresh.updated === state.board?.updated) return;
   state.board = fresh;
@@ -280,6 +357,7 @@ const PLANS_A = /2028|presiden|white house/i;
 const PLANS_B = /\b(run|runs|running|bid|campaign|weigh|weighs|weighing|consider|considers|considering|rule|rules|ruled|ruling|announce|announces|exploratory|committee|PAC|won.t|not running|eyeing|eyes|hints?)\b/i;
 
 const person = { data: null, tab: "all", range: "all" };
+const gradeText = (g) => (g == null ? "–" : g.toFixed(1));
 
 function ageOf(p) {
   if (p.dob) {
@@ -289,7 +367,7 @@ function ageOf(p) {
     if (now.getUTCMonth() < b.getUTCMonth() || (now.getUTCMonth() === b.getUTCMonth() && now.getUTCDate() < b.getUTCDate())) age--;
     if (Number.isFinite(age)) return age;
   }
-  return p.list?.age ?? null;
+  return null;
 }
 
 function storiesHtml() {
@@ -297,15 +375,10 @@ function storiesHtml() {
   const plans = (running ?? []).filter((s) => PLANS_A.test(s.title) && PLANS_B.test(s.title));
   const list = person.tab === "plans" ? plans : person.tab === "posts" ? posts : stories;
   const tab = (key, label, n) => `<button data-tab="${key}" class="${person.tab === key ? "on" : ""}">${label} ${n}</button>`;
-  const seen = new Set();
-  const rows = list.filter((s) => {
-    const k = cleanTitle(s).toLowerCase();
-    if (seen.has(k)) return false;
-    seen.add(k);
-    return true;
-  });
-  return `<div class="tabs" style="margin-bottom:4px">${tab("all", "Stories", stories.length)}${tab("plans", "About running", plans.length)}${tab("posts", "Own posts", posts.length)}</div>
-    ${rows.length ? rows.map((s) => `<article class="story"><a href="${link(s.url)}" target="_blank" rel="noopener">${esc(cleanTitle(s))}</a><div class="meta"><span>${esc(s.source)}</span><span>${ago(s.published)}</span></div></article>`).join("") : `<div class="none">None</div>`}`;
+  // Posts are each person's own; stories are clustered across outlets.
+  const rows = person.tab === "posts" ? list : clusterStories(list);
+  return `<div class="tabs" style="margin-bottom:4px">${tab("all", "Stories", clusterStories(stories).length)}${tab("plans", "About running", clusterStories(plans).length)}${tab("posts", "Own posts", posts.length)}</div>
+    ${rows.length ? rows.map((s) => `<article class="story"><a href="${link(s.url)}" target="_blank" rel="noopener">${esc(cleanTitle(s))}</a><div class="meta"><span>${esc(s.source)}</span><span>${ago(s.published)}</span>${outletsText(s)}</div></article>`).join("") : `<div class="none">None</div>`}`;
 }
 
 function rangeFrom() {
@@ -360,12 +433,9 @@ function drawPerson(row) {
     p.youtube && `<a href="https://www.youtube.com/channel/${esc(p.youtube)}" target="_blank" rel="noopener">YouTube</a>`,
     p.site && `<a href="${link(p.site)}" target="_blank" rel="noopener">Site</a>`,
   ].filter(Boolean).join("");
-  const facts = [
-    p.currently ?? p.list?.currently ?? p.desc,
-    age != null ? `Age ${age}` : null,
-    p.list?.born ? `Born ${p.list.born}` : null,
-    p.list?.past_runs ? `Ran ${p.list.past_runs}` : null,
-  ].filter(Boolean).map(esc).join(" · ");
+  const facts = [p.currently ?? p.desc, age != null ? `Age ${age}` : null, p.home ? `Home ${p.home}` : null].filter(Boolean).map(esc).join(" · ");
+  const dropped = person.data.followed && !person.data.followed.active;
+  const sinceLine = st.since ? `<span class="d">${st.status === "said_no" && st.dated ? `${esc(shortDate(st.since))} · ${sinceText(st.since)} ago` : `since ${esc(shortDate(st.since))}`}</span>` : "";
   const rangeBtn = (key, label) => `<button data-range="${key}" class="${person.range === key ? "on" : ""}">${label}</button>`;
 
   app.innerHTML = `<header class="top"><a href="/"><h1>2028</h1></a>${nav("")}<span class="when">${state.board ? freshness(state.board.updated) : ""}</span></header>
@@ -376,13 +446,14 @@ function drawPerson(row) {
       <div>
         <h1><i class="swatch ${p.party}"></i>${esc(p.name)}</h1>
         <div class="facts">${facts}</div>
-        <div class="status"><b>${STATUS[st.status] ?? STATUS.mentioned}</b>${st.since ? `<span class="d">since ${esc(shortDate(st.since))}</span>` : ""}${st.listed ? `<a href="${primaries}" target="_blank" rel="noopener">Wikipedia</a>` : ""}</div>
+        <div class="status"><b>${STATUS[st.status] ?? STATUS.mentioned}</b>${sinceLine}${st.listed ? `<a href="${primaries}" target="_blank" rel="noopener">Wikipedia</a>` : ""}${dropped ? `<b class="dropped">Dropped${person.data.followed.left ? ` · ${esc(shortDate(person.data.followed.left))}` : ""}</b>` : ""}</div>
         ${p.filings?.length ? `<div class="status"><b>Possible FEC match</b>${p.filings.map((f) => `<a href="https://www.fec.gov/data/candidate/${esc(f.id)}/" target="_blank" rel="noopener">${esc(f.name)}</a><span class="d">${esc(f.first_file ?? "")}</span>`).join(" ")}</div>` : ""}
         <div class="links">${links}</div>
       </div>
       <div class="big">
         <div class="n">${row?.chance != null ? chanceText(row.chance) : "–"}</div>
-        <div class="l">${row ? `#${row.rank} of ${state.board[p.party].rows.length} ${PARTY[p.party]}` : "Not followed now"}</div>
+        <div class="l">${row ? `Nomination · #${row.rank} of ${state.board[p.party].rows.length} ${PARTY[p.party]}` : dropped ? "Dropped" : "Not followed now"}</div>
+        ${row?.pres != null ? `<div class="n2">${chanceText(row.pres)}</div><div class="l">Presidency · ${row.ifNominated.toFixed(0)}% if nominated</div>` : ""}
       </div>
     </div>
     <div class="cols">
@@ -410,17 +481,17 @@ function drawPerson(row) {
           <section class="section"><h3>Wikipedia views</h3><div class="chart" id="c-wiki"></div></section>
           <section class="section"><h3>Stories per day</h3><div class="chart" id="c-news"></div></section>
         </div>
-        ${p.statePolls?.length ? `<section class="section"><h3>State polls </h3><div class="scroll"><table><thead><tr><th>Ended</th><th>State</th><th>Pollster</th><th class="r">%</th><th class="r">Sample</th><th class="r">Names</th></tr></thead><tbody>
-          ${p.statePolls.map((x) => `<tr><td class="mono">${esc(x.end)}</td><td class="mono">${esc(x.state)}</td><td>${x.url ? `<a href="${link(x.url)}" target="_blank" rel="noopener">${esc(x.pollster)}</a>` : esc(x.pollster)}</td><td class="r mono">${x.pct.toFixed(1)}</td><td class="r mono">${x.n || "–"}</td><td class="r mono">${x.field}</td></tr>`).join("")}
+        ${p.statePolls?.length ? `<section class="section"><h3>State polls </h3><div class="scroll"><table><thead><tr><th>Ended</th><th>State</th><th>Pollster</th><th class="r">Grade</th><th class="r">%</th><th class="r">Sample</th><th class="r">Names</th></tr></thead><tbody>
+          ${p.statePolls.map((x) => `<tr><td class="mono">${esc(x.end)}</td><td class="mono">${esc(x.state)}</td><td>${x.url ? `<a href="${link(x.url)}" target="_blank" rel="noopener">${esc(x.pollster)}</a>` : esc(x.pollster)}</td><td class="r mono">${gradeText(x.grade)}</td><td class="r mono">${x.pct.toFixed(1)}</td><td class="r mono">${x.n || "–"}</td><td class="r mono">${x.field}</td></tr>`).join("")}
         </tbody></table></div></section>` : ""}
-        <section class="section"><h3>Polls</h3><div class="scroll"><table><thead><tr><th>Ended</th><th>Pollster</th><th class="r">%</th><th class="r">Sample</th><th class="r">Names</th></tr></thead><tbody>
-          ${offered.length ? offered.map((x) => `<tr><td class="mono">${esc(x.end)}</td><td>${x.url ? `<a href="${link(x.url)}" target="_blank" rel="noopener">${esc(x.pollster)}</a>` : esc(x.pollster)}${x.discounted ? " *" : ""}</td><td class="r mono">${x.pct.toFixed(1)}</td><td class="r mono">${x.n || "–"}</td><td class="r mono">${x.field}</td></tr>`).join("") : `<tr><td colspan="5" class="none">None</td></tr>`}
+        <section class="section"><h3>Polls</h3><div class="scroll"><table><thead><tr><th>Ended</th><th>Pollster</th><th class="r">Grade</th><th class="r">%</th><th class="r">Sample</th><th class="r">Names</th></tr></thead><tbody>
+          ${offered.length ? offered.map((x) => `<tr><td class="mono">${esc(x.end)}</td><td>${x.url ? `<a href="${link(x.url)}" target="_blank" rel="noopener">${esc(x.pollster)}</a>` : esc(x.pollster)}${x.discounted ? " *" : ""}</td><td class="r mono">${gradeText(x.grade)}</td><td class="r mono">${x.pct.toFixed(1)}</td><td class="r mono">${x.n || "–"}</td><td class="r mono">${x.field}</td></tr>`).join("") : `<tr><td colspan="6" class="none">None</td></tr>`}
         </tbody></table></div></section>
       </div>
       <section class="section news-person" id="stories">${storiesHtml()}</section>
     </div>
   </main>
-  <footer class="foot">Chance: market share × (poll share ÷ market share)^${pool.polls} × (attention ÷ market share)^${pool.attention}, rescaled to 100% · State polls are not in the chance · Polls: VoteHub, Wikipedia (CC BY-SA)</footer>`;
+  <footer class="foot">Nomination: market share × (poll share ÷ market share)^${pool.polls} × (attention ÷ market share)^${pool.attention}, rescaled to 100% · Presidency: nomination × chance of winning if nominated · State polls are not in the chance · Grade: 538 pollster rating, 0.5–3.0, – if unrated · * sponsored, counts half · Polls: VoteHub, Wikipedia (CC BY-SA)</footer>`;
   drawCharts();
 }
 
@@ -470,10 +541,16 @@ function statesColumn(party, data) {
   </section>`;
 }
 
+const states = { data: null };
+
 async function statesPage() {
   document.title = "States · 2028";
-  const data = await getJson("/api/states");
-  app.innerHTML = `<header class="top"><a href="/"><h1>2028</h1></a>${nav("states")}<span class="when">${stamp(data.updated)}</span></header>
+  drawStates(await getJson("/api/states"));
+}
+
+function drawStates(data) {
+  states.data = data;
+  app.innerHTML = `<header class="top"><a href="/"><h1>2028</h1></a>${nav("states")}<span class="when">${freshness(data.updated)}</span></header>
     <main class="states">${statesColumn("D", data)}${statesColumn("R", data)}</main>
     <footer class="foot">State polls are not in the chance · Shares exclude undecided · Polls: <a class="credit" href="https://en.wikipedia.org/wiki/Statewide_opinion_polling_for_the_2028_Democratic_Party_presidential_primaries" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA)</footer>`;
 }
@@ -495,7 +572,7 @@ const answers = new Map();
 
 function startWorker() {
   if (match.worker) return match.worker;
-  match.worker = new Worker("/simworker.js?v=21", { type: "module" });
+  match.worker = new Worker("/simworker.js?v=22", { type: "module" });
   match.worker.onmessage = ({ data }) => answers.get(data.key)?.(data.result);
   match.worker.onerror = (e) => {
     console.error("simulation thread", e.message);
@@ -528,10 +605,7 @@ function simulateMatchup(key, params) {
 
 function pickerHtml(party, chosen) {
   const rows = state.board[party].rows;
-  const options = rows.map((r) => {
-    const flag = match.model.people[r.id]?.ineligible ? " (ineligible)" : "";
-    return `<option value="${r.id}"${r.id === chosen ? " selected" : ""}>${r.rank}. ${esc(r.name)}${flag}</option>`;
-  }).join("");
+  const options = rows.filter((r) => match.model.people[r.id]).map((r) => `<option value="${r.id}"${r.id === chosen ? " selected" : ""}>${r.rank}. ${esc(r.name)}</option>`).join("");
   return `<label class="pick ${party}"><i class="swatch"></i><select data-pick="${party}">${options}</select></label>`;
 }
 
@@ -567,7 +641,7 @@ const SOURCES = [
   ["blend", "Blend"],
   ["markets", "Party markets"],
   ["polls", "Matchup polls"],
-  ["results", "Past results"],
+  ["results", "Fundamentals"],
 ];
 const RANGES = [
   ["today", "Today"],
@@ -679,11 +753,11 @@ function drawPolls() {
   const dem = model.people[match.dem];
   const rep = model.people[match.rep];
   const polls = model.matchups.filter((m) => m.dem === match.dem && m.rep === match.rep);
-  const pollRow = (m) => `<tr><td class="mono">${esc(m.end)}</td><td>${m.url ? `<a href="${link(m.url)}" target="_blank" rel="noopener">${esc(m.pollster)}</a>` : esc(m.pollster)}</td><td>${esc(m.state ?? "National")}${m.third ? ` · with ${esc(m.third)}` : ""}</td><td class="r mono">${m.demPct}</td><td class="r mono">${m.repPct}</td><td class="r mono">${m.n ? m.n.toLocaleString() : "–"}</td></tr>`;
+  const pollRow = (m) => `<tr><td class="mono">${esc(m.end)}</td><td>${m.url ? `<a href="${link(m.url)}" target="_blank" rel="noopener">${esc(m.pollster)}</a>` : esc(m.pollster)}</td><td>${esc(m.state ?? "National")}${m.third ? ` · with ${esc(m.third)}` : ""}</td><td class="r mono">${gradeText(m.grade)}</td><td class="r mono">${m.demPct}</td><td class="r mono">${m.repPct}</td><td class="r mono">${m.n ? m.n.toLocaleString() : "–"}</td></tr>`;
   const related = polls.length ? [] : model.matchups.filter((m) => (m.dem === match.dem || m.rep === match.rep) && !m.state && !m.third).slice(0, 10);
   const relatedRow = (m) => `<tr><td class="mono">${esc(m.end)}</td><td>${m.url ? `<a href="${link(m.url)}" target="_blank" rel="noopener">${esc(m.pollster)}</a>` : esc(m.pollster)}</td><td>${esc(lastName(model.people[m.dem]?.name ?? m.dem))} ${m.demPct}, ${esc(lastName(model.people[m.rep]?.name ?? m.rep))} ${m.repPct}</td><td class="r mono">${m.n ? m.n.toLocaleString() : "–"}</td></tr>`;
   app.querySelector("#mpolls").innerHTML = `<section class="section"><h3>Polls of this matchup <span class="right mnote">${polls.length}</span></h3>
-      ${polls.length ? `<div class="scroll"><table><thead><tr><th>Ended</th><th>Pollster</th><th>Where</th><th class="r">${esc(lastName(dem.name))}</th><th class="r">${esc(lastName(rep.name))}</th><th class="r">Sample</th></tr></thead><tbody>${polls.map(pollRow).join("")}</tbody></table></div>` : `<div class="none">None</div>`}
+      ${polls.length ? `<div class="scroll"><table><thead><tr><th>Ended</th><th>Pollster</th><th>Where</th><th class="r">Grade</th><th class="r">${esc(lastName(dem.name))}</th><th class="r">${esc(lastName(rep.name))}</th><th class="r">Sample</th></tr></thead><tbody>${polls.map(pollRow).join("")}</tbody></table></div>` : `<div class="none">None</div>`}
     </section>
     ${related.length ? `<section class="section"><h3>Their polls against others</h3><div class="scroll"><table><thead><tr><th>Ended</th><th>Pollster</th><th>Result</th><th class="r">Sample</th></tr></thead><tbody>${related.map(relatedRow).join("")}</tbody></table></div></section>` : ""}`;
 }
@@ -695,9 +769,10 @@ function drawMatchup(result, built, demId, repId) {
   const statesById = new Map(model.map.contests.map((c) => [c.id, c]));
   const box = app.querySelector("#mresult");
   const rowOf = (party, id) => state.board[party].rows.find((x) => x.id === id);
-  const chance = (rowOf("D", demId)?.m ?? 0) * (rowOf("R", repId)?.m ?? 0) / 1e4;
+  // The site's own nomination chances, treated as independent.
+  const chance = (rowOf("D", demId)?.chance ?? 0) * (rowOf("R", repId)?.chance ?? 0) / 1e4;
   const tips = [...result.states].sort((a, b) => b.tip - a.tip).slice(0, 9);
-  const flags = (p) => [p.depth === 0 ? "Thin data" : "", p.ineligible ?? ""].filter(Boolean).map((t) => `<span class="flag">${esc(t)}</span>`).join("");
+  const flags = (p) => (p.depth === 0 ? `<span class="flag">Thin data</span>` : "");
   const partRow = (p, top) => `<tr class="${top ? "ptop" : "psub"}"><td>${esc(p.label)}</td><td class="r mono">${signed(p.value, 2)}</td></tr>`;
   const piecesOf = (pieces, sign) => (pieces ?? []).map((x) => partRow({ label: x.label, value: sign * x.value }, false)).join("");
   const parts = built.parts.map((p) => partRow(p, true) + piecesOf(p.pieces, p.against ? -1 : 1)).join("");
@@ -718,7 +793,7 @@ function drawMatchup(result, built, demId, repId) {
       <span>Popular vote <b>${leanText(result.popularMedian)}</b> (${leanText(result.popularLow)} to ${leanText(result.popularHigh)})</span>
       <span>Electoral range <b>${result.evLow}–${result.evHigh}</b></span>
       <span>Tie <b>${(100 * result.tie).toFixed(1)}%</b></span>
-      <span>Market chance of this matchup <b>${(100 * chance).toFixed(1)}%</b></span>
+      <span>Chance of this matchup <b>${(100 * chance).toFixed(1)}%</b></span>
       ${model.mood.modelShare != null && model.mood.marketShare != null ? `<span>Democrats across likely pairings: model <b>${(100 * model.mood.modelShare).toFixed(0)}%</b>, party markets <b>${(100 * model.mood.marketShare).toFixed(0)}%</b></span>` : ""}
     </div>
     <div class="mcols">
@@ -904,6 +979,13 @@ document.addEventListener("mousemove", (e) => {
     showTip(`<b>${range} electoral votes</b><div class="kv"><span>Simulations</span><span>${pct}%</span></div>`, e.clientX, e.clientY);
     return;
   }
+  const others = e.target.closest?.("[data-others]");
+  if (others) {
+    const party = others.closest(".board.D") ? "D" : "R";
+    const o = state.board?.[party]?.others;
+    if (o) showTip(`<b>Others</b><div class="kv"><span>Nomination</span><span>${chanceText(o.chance)}</span><span>Presidency</span><span>${chanceText(o.pres)}</span><span>If nominated</span><span>${o.ifNominated == null ? "–" : `${o.ifNominated.toFixed(1)}%`}</span></div>`, e.clientX, e.clientY);
+    return;
+  }
   const row = e.target.closest?.(".row");
   if (!row) {
     if (!e.target.closest?.(".chart svg")) hideTip();
@@ -914,14 +996,16 @@ document.addEventListener("mousemove", (e) => {
   const v = (x, s = "%") => (x == null ? "–" : `${x.toFixed(1)}${s}`);
   const f = (x) => (x == null || x === 1 ? "–" : `×${x.toFixed(2)}`);
   showTip(`<b>${esc(lookup.name)}</b><div class="kv">
-    <span>Chance</span><span>${lookup.chance == null ? "–" : chanceText(lookup.chance)}</span>
+    <span>Nomination</span><span>${lookup.chance == null ? "–" : chanceText(lookup.chance)}</span>
     <span>7d</span><span>${pointsText(lookup.d7) || "–"}</span>
-    <span>Polymarket</span><span>${v(lookup.poly)}</span>
-    <span>Kalshi</span><span>${v(lookup.kalshi)}</span>
+    <span>Presidency</span><span>${lookup.pres == null ? "–" : chanceText(lookup.pres)}</span>
+    <span>If nominated</span><span>${v(lookup.ifNominated)}</span>
+    <span>Polymarket</span><span>${v(lookup.poly)} · win ${v(lookup.winPoly)}</span>
+    <span>Kalshi</span><span>${v(lookup.kalshi)} · win ${v(lookup.winKalshi)}</span>
     <span>Market share</span><span>${v(lookup.m)}</span>
     <span>Polls</span><span>${v(lookup.p)} ${f(lookup.pollFactor)}</span>
     <span>Attention</span><span>${v(lookup.a)} ${f(lookup.attentionFactor)}</span>
-    <span>Status</span><span>${STATUS[lookup.status]}</span>
+    <span>Status</span><span>${STATUS[lookup.status]}${lookup.status === "said_no" && lookup.statusDated ? ` · ${esc(shortDate(lookup.statusSince))}` : ""}</span>
   </div>`, e.clientX, e.clientY);
 });
 

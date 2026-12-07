@@ -64,13 +64,14 @@ function parseSample(text) {
   };
 }
 
-// Returns a number, or null when the person wasn't offered. "<1%" counts as half a point.
+// Returns a number, or null when the person wasn't offered. "<1%" counts as half a point;
+// ">" is read as written.
 function parsePct(text) {
   const t = plain(text);
   if (!t || /^[–—\-]+$/.test(t)) return null;
   const m = t.match(/([<>≤]?)\s*(\d+(?:\.\d+)?)\s*%?/);
   if (!m) return null;
-  return m[1] ? +m[2] / 2 : +m[2];
+  return m[1] === "<" || m[1] === "≤" ? +m[2] / 2 : +m[2];
 }
 
 // "Name 1.1%, 2% Name, A, B & C with 1%; D with >0.5%" -> [{ choice, pct }]
@@ -82,7 +83,7 @@ export function parseFootnote(text) {
   };
   const value = (s) => {
     const m = s.match(/([<>≤]?)\s*(\d+(?:\.\d+)?)\s*%/);
-    return m ? (m[1] ? +m[2] / 2 : +m[2]) : null;
+    return m ? (m[1] === "<" || m[1] === "≤" ? +m[2] / 2 : +m[2]) : null;
   };
   for (const seg of text.split(/;/)) {
     const w = seg.match(/^(.*?)\s+(?:with|at)\s+([<>≤]?\s*\d+(?:\.\d+)?\s*%)/i);
@@ -269,7 +270,8 @@ export function parseMatchups(wikitext, partyOf) {
       const repPct = parsePct(cellBody(cells[repAt]));
       if (!pollster || !dates || demPct == null || repPct == null) continue;
       const { n, population } = parseSample(cellBody(cells[2]));
-      rows.push({ dem, rep, third, state, pollster, url: link?.[1] ?? null, end: dates.end, n, population, demPct, repPct });
+      const partisan = source.match(/\((R|D)\)/)?.[1] ?? null;
+      rows.push({ dem, rep, third, state, pollster, url: link?.[1] ?? null, end: dates.end, n, population, demPct, repPct, partisan });
     }
   }
   return rows.sort((a, b) => (a.end < b.end ? 1 : -1));

@@ -3,14 +3,15 @@ main = "src/worker.js"
 compatibility_date = "2025-09-01"
 workers_dev = true
 
+# No schedule: GitHub Actions runs the collector. An empty list removes the old trigger.
 [triggers]
-crons = ["37 * * * *"]
+crons = []
 
 [assets]
 directory = "./public"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*", "/ingest/*", "/export/*", "/status", "/backfill", "/compact", "/watchdog"]
+run_worker_first = ["/api/*", "/ingest/*", "/export/*", "/status", "/backfill", "/compact"]
 
 [[d1_databases]]
 binding = "DB"

@@ -30,11 +30,12 @@ export const INELIGIBLE = {
 
 // Every two-way matchup poll: margin = the poll's mood + Democrat's edge - Republican's edge.
 // Asking the same voters about several pairings is what separates candidates from the mood.
+// Each poll counts by recency times its quality (pollster grade, halved if sponsored).
 export function pollEdges(rows, today) {
   const polls = rows.filter((r) => !r.state && !r.third && r.demPct != null && r.repPct != null);
   if (!polls.length) return { people: {}, level: null };
   const keyOf = (r) => `${r.pollster}|${r.end}`;
-  const w = polls.map((r) => 2 ** (-(new Date(today) - new Date(r.end)) / 864e5 / 240));
+  const w = polls.map((r) => (r.quality ?? 1) * 2 ** (-(new Date(today) - new Date(r.end)) / 864e5 / 240));
   const edge = {};
   const count = {};
   const mood = {};
@@ -79,8 +80,10 @@ export function pollEdges(rows, today) {
   const out = { people: {} };
   for (const [k, v] of Object.entries(edge)) out.people[k.slice(2)] = { edge: v, polls: count[k.slice(2)] };
   // The level these polls put the race at, with each pairing's edges taken out.
-  const recent = Object.entries(mood).map(([key, v]) => ({ v, age: (new Date(today) - new Date(key.split("|").at(-1))) / 864e5 }));
-  const weight = recent.map((x) => 2 ** (-x.age / 120));
+  const quality = {};
+  for (const r of polls) quality[keyOf(r)] = Math.max(quality[keyOf(r)] ?? 0, r.quality ?? 1);
+  const recent = Object.entries(mood).map(([key, v]) => ({ v, q: quality[key], age: (new Date(today) - new Date(key.split("|").at(-1))) / 864e5 }));
+  const weight = recent.map((x) => x.q * 2 ** (-x.age / 120));
   out.level = recent.reduce((s, x, i) => s + weight[i] * x.v, 0) / weight.reduce((a, b) => a + b, 0);
   return out;
 }
@@ -132,6 +135,14 @@ export function marketEdges(quotes, spread = 7) {
   return out;
 }
 
+// Whoever else a party might nominate, as one opponent: no edge of their own, no home state,
+// and the uncertainty of someone nothing is known about.
+export function genericNominee(party, daysLeft) {
+  const fade = Math.min(1, daysLeft / 730);
+  const baseSd = BASE_SD.near + (BASE_SD.far - BASE_SD.near) * fade;
+  return { name: "Others", party, home: [], homeBonus: 0, pieces: [], strength: 0, sd: Math.round((baseSd + UNKNOWN_SD.polls + UNKNOWN_SD.markets) * 100) / 100, depth: 0 };
+}
+
 export function buildPeople({ roster, matchups, quotes, today, daysLeft }) {
   const fade = Math.min(1, daysLeft / 730);
   const share = FAR_OUT_SHARE + (1 - FAR_OUT_SHARE) * (1 - fade);
@@ -165,7 +176,6 @@ export function buildPeople({ roster, matchups, quotes, today, daysLeft }) {
       strength: Math.round(strength * 100) / 100,
       sd: Math.round((baseSd + unknown) * 100) / 100,
       depth: (polled[p.id] ? 1 : 0) + (marketed[p.id] != null ? 1 : 0),
-      ineligible: INELIGIBLE[p.id] ?? null,
       photo: p.photo ?? null,
     };
   }

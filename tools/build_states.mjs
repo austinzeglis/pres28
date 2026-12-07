@@ -1,6 +1,7 @@
 // Builds data/states.json: every contest with its electoral votes, presidential
 // results 2008-2024, 2026 statewide results and demographics.
 // Run by hand when inputs change: node tools/build_states.mjs
+// node tools/build_states.mjs --votes adds only each state's 2024 votes cast to the existing file.
 import { writeFileSync } from "node:fs";
 import { fetchResults2026 } from "../collect/results2026.mjs";
 
@@ -58,6 +59,7 @@ function contestOf(cell) {
 
 async function presidential() {
   const results = {};
+  const votes = {};
   for (const [year, demFirst] of YEARS) {
     const text = await wikitext(`${year} United States presidential election`);
     const start = text.indexOf("Results by state");
@@ -77,12 +79,15 @@ async function presidential() {
       const b = pcts[secondPct];
       const margin = demFirst ? a - b : b - a;
       (results[id] ??= {})[year] = Math.round(margin * 100) / 100;
+      // Total votes cast is the row's last plain count.
+      const counts = cells.map((c) => c.replace(/'''/g, "").trim()).filter((c) => /^\d{1,3}(,\d{3})+$/.test(c));
+      if (counts.length) (votes[id] ??= {})[year] = +counts.at(-1).replaceAll(",", "");
       found++;
       if (found > 80) break;
     }
     console.log(`${year}: ${found} rows`);
   }
-  return { results };
+  return { results, votes };
 }
 
 // Certified popular vote margins, D minus R, as a share of all votes.
@@ -143,7 +148,19 @@ async function wikiColumn(page, nth = 0) {
   return out;
 }
 
-const { results } = await presidential();
+const { results, votes } = await presidential();
+if (process.argv.includes("--votes")) {
+  const { readFileSync } = await import("node:fs");
+  const data = JSON.parse(readFileSync("data/states.json", "utf8"));
+  for (const c of data.contests) if (!c.district) c.votes2024 = votes[c.id]?.[2024] ?? null;
+  writeFileSync("data/states.json", JSON.stringify(data, null, 1) + "\n");
+  // Check: 2024 margins weighted by 2024 votes must give the certified national margin.
+  const statewide = data.contests.filter((c) => !c.district);
+  const sum = statewide.reduce((a, c) => a + (c.votes2024 ?? 0), 0);
+  const margin = statewide.reduce((a, c) => a + (c.votes2024 ?? 0) * c.results[2024], 0) / sum;
+  console.log(`2024: ${(sum / 1e6).toFixed(2)}M votes, weighted margin ${margin.toFixed(2)}, certified ${NATIONAL_MARGIN[2024]}; missing ${statewide.filter((c) => !c.votes2024).map((c) => c.id).join(",") || "none"}`);
+  process.exit(0);
+}
 // The 2012 page lists these two only by district, so these are the certified statewide margins.
 results.ME[2012] ??= 15.29;
 results.NE[2012] ??= -21.77;
@@ -162,7 +179,7 @@ const contests = Object.entries(EV).map(([id, ev]) => {
   const parent = id.split("-")[0];
   return {
     id, ev, parent, name: id.includes("-") ? `${NAMES[parent]} ${id.split("-")[1]}` : NAMES[id], district: id.includes("-"),
-    division: divisionOf[parent], results: results[id] ?? {}, senate26: id.includes("-") ? null : r26.senate[id] ?? null, governor26: id.includes("-") ? null : r26.governor[id] ?? null,
+    division: divisionOf[parent], results: results[id] ?? {}, votes2024: id.includes("-") ? null : votes[id]?.[2024] ?? null, senate26: id.includes("-") ? null : r26.senate[id] ?? null, governor26: id.includes("-") ? null : r26.governor[id] ?? null,
     demo: { ...pop[parent], college: college[parent] ?? null, urban: urban[parent] ?? null },
   };
 });

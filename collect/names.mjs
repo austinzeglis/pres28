@@ -1,4 +1,4 @@
-// Name handling shared by the roster builder and the collector.
+// Name handling for the collector.
 
 export const fold = (s) =>
   s.normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"');
@@ -61,38 +61,62 @@ export function recordMatches(fullName, record) {
 
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-// Office plus surname ("Gov. Moore", "Sen. Kelly") is safe for any name, unless two people
-// on the roster share that surname, which needs the full name.
+// Office plus surname ("Gov. Moore", "Sen. Kelly").
 const OFFICE = "(?:Gov\\.|Governor|Sen\\.|Senator|Rep\\.|Representative|Secretary|Sec\\.|Vice President|VP|Vice-President|Mayor)";
 
 // Other people and things that share a surname we match on.
 const NOT_THEM = /\bBen Shapiro\b|\bHaley Stevens\b|\bDe La Cruz\b|\bCruz Azul\b|\bPenelope Cruz\b|\bChristie's\b/g;
 
-// Returns a function from (title, text) to the ids of the people named.
-export function buildMatcher(roster) {
+const surnameOf = (name) => fold(name).replace(/,?\s+(Jr\.?|Sr\.?|II|III)$/, "").split(" ").at(-1);
+const firstOf = (name) => fold(name).replace(/\./g, "").split(" ")[0];
+
+// The names a person is matched by, by one rule for everyone: their name, their Wikipedia
+// title, and Wikidata's other names for them that have two or more words ("J. D. Vance",
+// "Thomas Jonathan Ossoff") or are an all-capitals short form ("AOC").
+export function namesFor(p) {
+  const out = new Set([p.name]);
+  if (p.wiki) out.add(p.wiki.replace(/\s*\([^)]*\)\s*$/, ""));
+  for (const a of p.aliases ?? []) {
+    const t = a.trim();
+    if (t.split(/\s+/).length >= 2 || /^[A-Z]{3,5}$/.test(t)) out.add(t);
+  }
+  return [...out].filter((x) => x.length >= 3);
+}
+
+// Returns a function from (title, text) to the ids of the people named. roster: [{ id, name,
+// wiki, aliases }]. shared: other surnames in the news that aren't anyone followed (a barred
+// former president, say), so a surname alone can't be pinned on someone followed.
+// A person counts when:
+//  - one of their names appears anywhere, or
+//  - an office and their surname are in the headline ("Gov. Moore"), or
+//  - their surname alone is in the headline and their first name is somewhere in the item.
+// Surnames shared by two people, and "Jr." names, need one of their names.
+export function buildMatcher(roster, shared = []) {
   const count = new Map();
+  for (const s of shared) count.set(s.toLowerCase(), 2);
   for (const p of roster) {
-    const s = fold(p.name).replace(/\s+Jr\.?$/, "").split(" ").at(-1);
+    const s = surnameOf(p.name).toLowerCase();
     count.set(s, (count.get(s) ?? 0) + 1);
   }
   const rules = roster.map((p) => {
-    const surname = fold(p.name).replace(/\s+Jr\.?$/, "").split(" ").at(-1);
-    const keys = [...p.keys.map(esc)];
-    if (count.get(surname) === 1) keys.push(`${OFFICE}\\s+(?:[A-Z][a-z.]+\\s+)?${esc(surname)}`);
+    const surname = surnameOf(p.name);
+    const own = count.get(surname.toLowerCase()) === 1 && !/\b(Jr\.?|Sr\.?|II|III)$/.test(p.name) && surname.length >= 3;
+    const names = namesFor(p);
     return {
       id: p.id,
-      full: p.match.length ? new RegExp(`(?<![\\w-])(?:${p.match.map((m) => esc(fold(m))).join("|")})(?![\\w-])`, "i") : null,
-      key: keys.length ? new RegExp(`(?<![\\w-])(?:${keys.join("|")})(?![\\w-])`) : null,
-      guard: p.guard ? new RegExp(p.guard, "i") : null,
+      full: new RegExp(`(?<![\\w-])(?:${names.map((m) => esc(fold(m))).join("|")})(?![\\w-])`, "i"),
+      office: own ? new RegExp(`(?<![\\w-])${OFFICE}\\s+(?:[A-Z][a-z.]+\\s+)?${esc(surname)}(?![\\w-])`) : null,
+      surname: own ? new RegExp(`(?<![\\w-])${esc(surname)}(?![\\w-])`) : null,
+      first: own ? new RegExp(`(?<![\\w-])${esc(firstOf(p.name))}(?![\\w-])`, "i") : null,
     };
   });
   return (title, text = "") => {
     const t = fold(title).replace(NOT_THEM, "");
     const all = `${t} ${fold(text).replace(NOT_THEM, "")}`;
+    const bare = all.replace(/\./g, "");
     const found = [];
     for (const r of rules) {
-      if (r.guard && !r.guard.test(all)) continue;
-      if (r.full?.test(all) || r.key?.test(t)) found.push(r.id);
+      if (r.full.test(all) || r.office?.test(t) || (r.surname?.test(t) && r.first.test(bare))) found.push(r.id);
     }
     return found;
   };

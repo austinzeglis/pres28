@@ -40,7 +40,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .D .swatch, .swatch.D { background: var(--D); }
 .R .swatch, .swatch.R { background: var(--R); }
 
-.grid { display: grid; grid-template-columns: 20px minmax(112px, 1fr) 54px 26px 30px minmax(70px, 110px) 42px 30px; column-gap: 7px; align-items: center; }
+.grid { display: grid; grid-template-columns: 20px minmax(90px, 1fr) 66px 26px 30px minmax(40px, 100px) 38px 38px 30px; column-gap: 7px; align-items: center; }
 .bio { font: 400 11px var(--mono); color: var(--ink2); }
 .bio-h { font: 500 10px var(--sans); color: var(--ink2); }
 .head { font: 500 10px var(--sans); color: var(--ink2); padding-bottom: 4px; border-bottom: 1px solid var(--rule2); position: sticky; top: 0; background: #fff; z-index: 2; padding-top: 4px; }
@@ -55,6 +55,15 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .st.building, .st.declared { color: var(--ink); font-weight: 600; }
 .st.mentioned { color: var(--ink3); }
 .st.said_no { font-style: italic; }
+.st .age { font: 400 10px var(--mono); font-style: normal; color: var(--ink3); margin-left: 2px; }
+.num.pres { color: var(--ink2); }
+.row.others { color: var(--ink3); }
+.row.others .nm { font-weight: 400; color: var(--ink2); }
+.row.others:hover { background: none; }
+.row.others .plot .bar { opacity: 0.35; }
+.big .n2 { font: 500 22px var(--mono); margin-top: 8px; }
+.status .dropped { color: var(--ink2); margin-left: 8px; }
+.outlets { color: var(--ink2); font-weight: 500; }
 .num { font: 400 11.5px var(--mono); text-align: right; white-space: nowrap; }
 .num.sc { font-weight: 500; color: var(--ink); }
 .chg { font: 400 10.5px var(--mono); text-align: right; color: var(--ink2); white-space: nowrap; }
@@ -192,10 +201,14 @@ tr.total td { font-weight: 600; border-bottom: 0; }
 #tip .kv { display: grid; grid-template-columns: auto auto; gap: 0 12px; }
 #tip .kv span:nth-child(even) { text-align: right; }
 
-@media (max-width: 1240px) {
+@media (max-width: 1320px) {
   .home { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .news { position: static; height: auto; grid-column: 1 / -1; }
   .stories { overflow: visible; }
+}
+/* Two boards side by side need about 470px each. */
+@media (max-width: 960px) {
+  .home { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 900px) {
   .home { grid-template-columns: minmax(0, 1fr); }
@@ -209,8 +222,9 @@ tr.total td { font-weight: 600; border-bottom: 0; }
   .top .when { margin-left: 0; }
 }
 @media (max-width: 560px) {
-  .grid { grid-template-columns: 18px minmax(100px, 1fr) 22px 24px minmax(40px, 74px) 38px 28px; column-gap: 5px; }
-  .head .st-h { display: none; }
+  /* Phones show both chances; 7d moves to the tooltip. */
+  .grid { grid-template-columns: 18px minmax(100px, 1fr) 22px 24px minmax(36px, 70px) 36px 36px; column-gap: 5px; }
+  .head .st-h, .head .chg-h, .row > .chg { display: none; }
   /* Status moves under the name, so phones still show it. */
   .row { height: auto; min-height: 25px; padding: 3px 0; }
   .row > * { grid-row: 1 / span 2; }
@@ -222,6 +236,7 @@ tr.total td { font-weight: 600; border-bottom: 0; }
   .row > :nth-child(6) { grid-column: 5; }
   .row > :nth-child(7) { grid-column: 6; }
   .row > :nth-child(8) { grid-column: 7; }
+  .row > :nth-child(9) { display: none; }
   .who-head { grid-template-columns: 64px minmax(0, 1fr); }
   .who-head img { width: 64px; height: 64px; }
   .who-head h1 { font-size: 22px; }

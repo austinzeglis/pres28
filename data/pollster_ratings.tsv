@@ -1,0 +1,284 @@
+# 538 pollster ratings (pollster-ratings-combined.csv, github.com/fivethirtyeight/data, CC BY 4.0), final edition: the site closed in 2025.
+# pollster	numeric_grade (0.5 to 3.0)
+The New York Times/Siena College	3
+ABC News/The Washington Post	3
+Marquette University Law School	3
+YouGov	3
+Monmouth University Polling Institute	2.9
+Marist College	2.9
+Suffolk University	2.9
+Data Orbital	2.9
+University of Massachusetts Lowell Center for Public Opinion	2.9
+Emerson College	2.9
+Muhlenberg College Institute of Public Opinion	2.8
+Selzer & Co.	2.8
+University of North Florida Public Opinion Research Lab	2.8
+CNN	2.8
+SurveyUSA	2.8
+Beacon Research/Shaw & Co. Research	2.8
+Quinnipiac University	2.8
+MassINC Polling Group	2.8
+Ipsos	2.8
+Christopher Newport University Wason Center for Civic Leadership	2.8
+Siena College	2.7
+AtlasIntel	2.7
+Echelon Insights	2.7
+The Washington Post/George Mason University Schar School of Policy and Government	2.7
+East Carolina University Center for Survey Research	2.6
+Data for Progress	2.6
+Hart Research Associates/Public Opinion Strategies	2.6
+University of New Hampshire Survey Center	2.6
+Stockton University William J. Hughes Center for Public Policy	2.6
+Remington Research Group	2.6
+Mason-Dixon Polling & Strategy	2.6
+Roanoke College Institute for Policy and Opinion Research	2.6
+Fairleigh Dickinson University	2.6
+University of Arkansas Department of Political Science	2.5
+Lake Research Partners/The Tarrance Group	2.5
+Public Policy Institute of California	2.5
+Michigan State University Institute for Public Policy and Social Research	2.5
+Elon University	2.5
+Southern Illinois University Paul Simon Public Policy Institute	2.5
+Pew Research Center	2.5
+University of Illinois Springfield Survey Research Office	2.5
+Western New England University Polling Institute	2.5
+High Point University Survey Research Center	2.5
+Gallup	2.5
+Abt Associates	2.5
+The Winston Group	2.5
+KFF	2.5
+Winthrop University Center for Public Opinion & Policy Research	2.5
+The Washington Post/University of Maryland Center for Democracy and Civic Engagement	2.5
+University of California Berkeley Institute of Governmental Studies	2.5
+SSRS	2.4
+Research Co.	2.4
+University of Southern California Dornsife Center for Economic and Social Research	2.4
+Saint Anselm College Survey Center	2.4
+Civiqs	2.4
+Blueprint Polling	2.4
+St. Pete Polls	2.4
+University of Massachusetts Department of Political Science/YouGov	2.4
+Mitchell Research & Communications	2.4
+Noble Predictive Insights	2.4
+Franklin & Marshall College Center for Opinion Research	2.4
+American Research Group	2.3
+RMG Research	2.3
+Braun Research	2.3
+Rutgers University Eagleton Center for Public Interest Polling	2.3
+Susquehanna Polling & Research Inc.	2.3
+University of Houston Hobby School of Public Affairs	2.2
+University of Georgia School of Public and International Affairs	2.2
+Innovative Research Group	2.1
+Pan Atlantic Research	2.1
+Cygnal	2.1
+Virginia Commonwealth University L. Douglas Wilder School of Government and Public Affairs	2.1
+DHM Research	2.1
+Baldwin Wallace University Community Research Institute	2.1
+Research & Polling Inc.	2.1
+Landmark Communications	2.1
+Edgewater Research/My People Vote	2
+TargetSmart	2
+Angus Reid Global	2
+Morningside University Col. Bud Day Center for Civic Engagement	2
+Pioneer Polling/Tarrance Group	2
+BSP Research/Shaw & Company Research	2
+Kaplan Strategies	2
+Leger	2
+Praecones Analytica	2
+Florida Atlantic University Business and Economics Polling Initiative	2
+AP-NORC	2
+Ward Research	2
+GQR	2
+SurveyMonkey	2
+National Research	2
+Riley Research Associates	2
+University of New Orleans Survey Research Center	2
+GreatBlue Research	2
+InsiderAdvantage	2
+Magellan Strategies	1.9
+Dan Jones & Associates	1.9
+Mason Strategies	1.9
+EPIC-MRA	1.9
+Maine People's Resource Center	1.9
+Premise	1.9
+Fleming & Associates	1.9
+Alaska Survey Research	1.9
+Elway Research	1.9
+Pasquines	1.9
+RRH Elections	1.9
+Morning Consult	1.9
+Orion Strategies	1.8
+CVOTER	1.8
+Washington College	1.8
+John Zogby Strategies	1.8
+Strategic Research Associates	1.8
+JMC Analytics	1.8
+OpinionWorks	1.8
+MSR Group	1.8
+Targoz Market Research	1.8
+Tufts University Public Opinion Lab	1.8
+Redfield & Wilton Strategies	1.8
+SoonerPoll.com	1.8
+TIPP Insights	1.8
+HighGround Inc.	1.8
+University of Texas at Tyler Center for Opinion Research	1.8
+Victory Research	1.8
+Denno Research	1.8
+Public Religion Research Institute	1.8
+Global Strategy Group	1.8
+ROI Rocket	1.8
+Marketing Resource Group (MRG)	1.8
+Crantford Research	1.8
+Park Street Strategies	1.8
+El Nuevo Día/The Research Office	1.7
+Phillips Academy	1.7
+Starboard Communications	1.7
+Dittman Research	1.7
+SocialSphere	1.7
+Public First	1.7
+Global Marketing Research Services	1.7
+WPA Intelligence	1.7
+Fabrizio, Lee & Associates	1.7
+Fabrizio Lee & Associates/Impact Research	1.7
+Hoffman Research Group	1.7
+David Binder Research	1.7
+Arizona State University Morrison Institute for Public Policy	1.7
+J.L. Partners	1.6
+Strategic National	1.6
+Tarrance Group	1.6
+Meredith College Department of History, Political Science, and International Studies	1.6
+Public Opinion Strategies	1.6
+SEA Polling & Strategic Design	1.6
+PSB Research	1.6
+Whitman Insight Strategies	1.6
+Ball State University Bowen Center for Public Affairs	1.6
+Cardinal Point Analytics (CardinalGPS)	1.6
+CWS Research	1.6
+Ogden & Fry	1.6
+Victory Enterprises	1.6
+Seven Letter Insight	1.6
+Jorge Benítez	1.6
+Ciruli Associates	1.6
+Frederick Polls	1.6
+NewsNation	1.6
+Clarity Campaign Labs	1.6
+Uplift Campaigns	1.6
+Alloy Analytics	1.6
+Odney	1.5
+Keating Research	1.5
+Amber Integrated	1.5
+Benenson Strategy Group	1.5
+Ohio Northern University Institute for Civics and Public Policy	1.5
+Harris Insights & Analytics	1.5
+KAConsulting	1.5
+Montana State University Billings	1.5
+Sachs Media	1.5
+Auburn University at Montgomery Department of Political Science and Public Administration	1.5
+Glengariff Group	1.5
+Stetson University Center for Public Opinion Research	1.5
+Pacific Market Research	1.5
+Breakthrough Campaigns	1.5
+Impact Research	1.5
+Victoria Research & Consulting	1.5
+Multi-Quest International	1.5
+Spry Strategies	1.5
+University of Southern California Schwarzenegger Institute for State and Global Policy	1.5
+Cole Hargrave Snodgrass & Associates	1.5
+Schoen Cooperman Research	1.5
+Baselice & Associates	1.4
+Change Research	1.4
+Point Blank Political	1.4
+Singularis Group	1.4
+SmithJohnson Opinion Research	1.4
+Data Targeting	1.4
+Kiaer Research	1.4
+Slingshot Strategies	1.4
+Public Policy Polling	1.4
+Nelson Research	1.4
+Douglas Fulmer & Associates	1.4
+St. Cloud State University	1.4
+Meeting Street Insights	1.4
+Wick	1.4
+The Kitchens Group	1.4
+Digital Research	1.4
+Thirty-Ninth Street Strategies	1.4
+University of Nevada Department of Political Science	1.4
+St. Norbert College Strategic Research Institute	1.4
+Hampton University Center for Public Policy	1.4
+1892 Polling	1.3
+Lester & Associates	1.3
+Probolsky Research	1.3
+Victory Insights	1.3
+Neighborhood Research and Media	1.3
+GS Strategy Group	1.3
+RBI Strategies & Research	1.3
+RABA Research	1.3
+Brigham Young University Center for the Study of Elections and Democracy	1.3
+Global Strategy Group/GBAO (Navigator Research)	1.3
+BK Strategies	1.3
+Ragnar Research Partners	1.3
+Patinkin Research Strategies	1.3
+Saint Leo University Polling Institute	1.3
+The Justice Collaborative Institute	1.3
+Bold Decision	1.3
+Strategies 360	1.3
+DFM Research	1.3
+TargetPoint	1.3
+Mellman Group	1.2
+American Viewpoint	1.2
+Expedition Strategies	1.2
+NRSC	1.2
+Zogby Analytics	1.2
+Gonzales Research & Marketing Strategies Inc.	1.2
+Opinium	1.2
+Big Village	1.2
+Lake Research Partners	1.2
+GBAO	1.2
+The Tyson Group	1.1
+Long Island University Steven S. Hornstein Center for Policy, Polling, and Analysis	1.1
+Concord Public Opinion Partners	1.1
+OnMessage Inc.	1.1
+North Star Opinion Research	1.1
+Y2 Analytics	1.1
+Hays Research Group	1.1
+MRG Research	1.1
+DCCC Targeting and Analytics Department	1.1
+VCreek/AMG	1.1
+Basswood Research	1.1
+Big Data Poll	1.1
+co/efficient	1.1
+20/20 Insight	1.1
+Patriot Polling	1.1
+Garin-Hart-Yang Research Group	1
+Cherry Communications	1
+Thomas Partners Strategies	1
+Bendixen & Amandi International	1
+Harstad Strategic Research	1
+brilliant corners Research & Strategies	1
+Hickman Analytics	1
+Center Street PAC	1
+Target Insyght	1
+Osage Research	1
+Island Analytics & Marketing, LLC	0.9
+EMC Research	0.9
+Tulchin Research	0.9
+Beacon Research	0.9
+Tomahawk Strategies	0.9
+Zia Poll	0.9
+Fort Hays State University Docking Institute of Public Affairs	0.9
+Citizen Data	0.9
+Hendrix College	0.9
+Jayhawk Consulting Services	0.9
+African American Research Collaborative	0.8
+Hill Research Consultants	0.8
+Clearview Research	0.8
+Clout Research	0.7
+FM3 Research	0.7
+Normington, Petts & Associates	0.7
+Ascend Action	0.7
+Repass	0.7
+The Political Matrix/The Listener Group	0.7
+Trafalgar Group	0.7
+Moore Information Group	0.6
+University of Wyoming Survey & Analysis Center	0.6
+McLaughlin & Associates	0.5

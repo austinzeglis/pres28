@@ -185,9 +185,11 @@ export function buildMatchup(model, demId, repId, settings = {}) {
 
   // Each person's edge already reflects these polls. Only what's special about this
   // exact pairing, beyond the two edges, is new information.
+  // Each poll counts by recency times its quality (pollster grade, halved if sponsored).
+  const weightOf = (m) => (m.quality ?? 1) * 2 ** (-ageOf(m) / 90);
   const two = polls.filter((m) => !m.state && !m.third && m.residual != null);
   if (two.length) {
-    const w = two.map((m) => 2 ** (-ageOf(m) / 90));
+    const w = two.map(weightOf);
     const total = w.reduce((a, b) => a + b, 0);
     const avg = two.reduce((s, m, i) => s + w[i] * m.residual, 0) / total;
     const pull = (total / (total + trust)) * avg;
@@ -196,26 +198,28 @@ export function buildMatchup(model, demId, repId, settings = {}) {
   }
 
   const statePolls = polls.filter((m) => m.state && !m.third);
-  const contests = model.map.contests.map((c) => {
-    let base = c.base;
-    const homeState = (who, sign) => {
-      if (who.home?.includes(c.parentId)) return sign * (c.district ? who.homeBonus * 0.5 : who.homeBonus);
-      const mine = who.home?.map((h) => model.map.contests.find((x) => x.id === h)?.division);
-      return mine?.includes(c.division) ? sign * (model.map.regionBonus ?? 0.4) : 0;
-    };
-    base += homeState(dem, 1) + homeState(rep, -1);
-    if (!c.district) {
-      const here = statePolls.filter((m) => m.state === c.id);
-      if (here.length) {
-        const w = here.map((m) => 2 ** (-ageOf(m) / 90));
-        const total = w.reduce((a, b) => a + b, 0);
-        const avg = here.reduce((s, m, i) => s + w[i] * (m.demPct - m.repPct), 0) / total;
-        const expected = base + (mean - model.map.nRef);
-        base += (total / (total + trust)) * (avg - expected);
-      }
-    }
-    return { ...c, base };
-  });
+  const homeState = (c, who, sign) => {
+    if (who.home?.includes(c.parentId)) return sign * (c.district ? who.homeBonus * 0.5 : who.homeBonus);
+    const mine = who.home?.map((h) => model.map.contests.find((x) => x.id === h)?.division);
+    return mine?.includes(c.division) ? sign * (model.map.regionBonus ?? 0.4) : 0;
+  };
+  // A statewide poll moves the state, and Maine's and Nebraska's districts by the same amount.
+  const pollShift = {};
+  for (const c of model.map.contests) {
+    if (c.district) continue;
+    const here = statePolls.filter((m) => m.state === c.id);
+    if (!here.length) continue;
+    const base = c.base + homeState(c, dem, 1) + homeState(c, rep, -1);
+    const w = here.map(weightOf);
+    const total = w.reduce((a, b) => a + b, 0);
+    const avg = here.reduce((s, m, i) => s + w[i] * (m.demPct - m.repPct), 0) / total;
+    const expected = base + (mean - model.map.nRef);
+    pollShift[c.id] = (total / (total + trust)) * (avg - expected);
+  }
+  const contests = model.map.contests.map((c) => ({
+    ...c,
+    base: c.base + homeState(c, dem, 1) + homeState(c, rep, -1) + (pollShift[c.parentId ?? c.id] ?? 0),
+  }));
 
   return {
     params: {

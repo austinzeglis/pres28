@@ -104,7 +104,8 @@ export function buildMap(allContests, national, asOfYears, cfg) {
     // Lean plus the reference year's national margin gives the margin at that national margin.
     base: projectedLean(c, national, asOfYears, cfg) + nRef,
     unit: loadings.get(c.parent),
-    weight: c.district ? 0 : c.demo.pop,
+    // The national popular vote weights each state by its 2024 votes cast.
+    weight: c.district ? 0 : c.votes2024 ?? c.demo.pop,
   }));
   return { contests, nRef };
 }
