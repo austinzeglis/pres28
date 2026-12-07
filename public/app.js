@@ -1,4 +1,4 @@
-import { buildMatchup, hashSeed, simulate } from "./sim.js?v=17";
+import { buildMatchup, hashSeed, simulate } from "./sim.js?v=18";
 
 const app = document.getElementById("app");
 const tip = document.getElementById("tip");
@@ -20,8 +20,10 @@ const getJson = async (url) => {
   return res.json();
 };
 const stamp = (iso) => new Intl.DateTimeFormat("en-US", { timeZone: TZ, month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso)) + " CT";
-// A hidden failure is the worst kind: say so when the data has stopped moving.
-const freshness = (iso) => `${stamp(iso)}${(Date.now() - new Date(iso)) / 36e5 > 3 ? " · not updating" : ""}`;
+// GitHub runs the collector a few times a day, sometimes a day apart. Only a gap longer
+// than that means collection has actually stopped.
+const STALE_HOURS = 36;
+const freshness = (iso) => `${stamp(iso)}${(Date.now() - new Date(iso)) / 36e5 > STALE_HOURS ? " · not updating" : ""}`;
 const shortDate = (d) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(new Date(`${d}T12:00:00Z`));
 function ago(iso) {
   if (!iso) return "";
@@ -481,7 +483,7 @@ const answers = new Map();
 
 function startWorker() {
   if (match.worker) return match.worker;
-  match.worker = new Worker("/simworker.js?v=17", { type: "module" });
+  match.worker = new Worker("/simworker.js?v=18", { type: "module" });
   match.worker.onmessage = ({ data }) => answers.get(data.key)?.(data.result);
   match.worker.onerror = (e) => {
     console.error("simulation thread", e.message);
