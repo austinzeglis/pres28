@@ -300,6 +300,29 @@ async function googleNews(query) {
 // so everyone comes round every couple of days however often the collector runs.
 const GNEWS_PEOPLE_PER_RUN = 12;
 
+// Stored headlines re-read with today's name rule, so a fix to the rule (or a person's new
+// alias) reaches past stories too. Only items whose tags change are sent.
+async function taskRetag() {
+  // Tags for people not followed now stay as they were; the rule only knows who is followed.
+  const followed = new Set(roster.map((p) => p.id));
+  const changed = [];
+  let after = "";
+  let read = 0;
+  for (;;) {
+    const page = await exportJson(`items/${encodeURIComponent(after)}`);
+    read += page.length;
+    for (const it of page) {
+      const kept = JSON.parse(it.people ?? "[]").filter((id) => !followed.has(id));
+      const people = JSON.stringify([...kept, ...matchPeople(it.title, it.text ?? "")]);
+      if (people !== (it.people ?? "[]")) changed.push({ id: it.id, old: it.people ?? "[]", people });
+    }
+    if (page.length < 2000) break;
+    after = page.at(-1).id;
+  }
+  if (changed.length) await send("retag", changed);
+  return { rows: changed.length, note: `${changed.length} of ${read} headlines re-tagged` };
+}
+
 async function taskGoogleNews() {
   const searched = (await exportJson("snapshot/gnews").catch(() => null)) ?? {};
   const board = await exportJson("snapshot/board").catch(() => null);
@@ -311,12 +334,14 @@ async function taskGoogleNews() {
   let failures = 0;
   const queries = [
     ...GENERAL_QUERIES.map((q) => ({ q: `${q} when:2d`, forced: [] })),
+    // A search brings articles in; who they are about comes from the headline, as for every
+    // other source (Google matches article bodies, so a result may not be about the person).
     ...slice.map((p) => ({ q: `"${p.name}" 2028 when:2d`, forced: [p.id] })),
   ];
   for (const { q, forced } of queries) {
     try {
       for (const raw of await googleNews(q)) {
-        const it = toItem(raw, "gnews", "Google News", forced);
+        const it = toItem(raw, "gnews", "Google News");
         if (it) items.set(it.id, it);
       }
       if (forced.length) searched[forced[0]] = stamp;
@@ -548,7 +573,7 @@ async function taskBackfill() {
       table: "items",
       load: async () => {
         await sleep(800);
-        return (await googleNews(`"${p.name}" 2028`)).map((raw) => toItem(raw, "gnews", "Google News", [p.id])).filter(Boolean);
+        return (await googleNews(`"${p.name}" 2028`)).map((raw) => toItem(raw, "gnews", "Google News")).filter(Boolean);
       },
     })),
   ].filter((j) => !done.has(j.key) && (!process.env.BACKFILL_ONLY || j.key.startsWith(process.env.BACKFILL_ONLY)));
@@ -674,7 +699,7 @@ async function taskBank() {
   // are a month old (offices change).
   const active = Object.keys(next).filter((id) => next[id].active);
   const stale = (p) => !p.looked || addDays(p.looked, LOOKUP_EVERY_DAYS) <= today;
-  const needs = active.filter((id) => !people.has(id) || people.get(id).birthplace === undefined || stale(people.get(id)));
+  const needs = active.filter((id) => !people.has(id) || people.get(id).short === undefined || stale(people.get(id)));
   const lookupName = (id) => listed.get(id)?.title ?? people.get(id)?.wiki ?? next[id].name;
   const details = needs.length ? await lookupPeople(needs.map(lookupName)) : null;
   const changed = [];
@@ -771,6 +796,23 @@ async function lookupPeople(names) {
       else parentOf.delete(id);
     }
   }
+  // Initials as a name ("AOC"): one letter per part of the name, Jr. dropped, three or more
+  // letters, and only when Wikipedia redirects those letters to the person's article. Both
+  // must hold, so an edited redirect alone can't pin a short form on anyone.
+  const initialsOf = (name) => fold(name).replace(/,?\s+(Jr\.?|Sr\.?|II|III)$/, "").split(/[\s-]+/).map((w) => w.replace(/[^A-Za-z]/g, "")[0] ?? "").join("").toUpperCase();
+  const shortOf = new Map();
+  const asked = [...titleOf.entries()].filter(([name, title]) => found.has(title) && initialsOf(name).length >= 3);
+  for (let i = 0; i < asked.length; i += 50) {
+    const chunk = asked.slice(i, i + 50);
+    try {
+      const q = new URLSearchParams({ action: "query", redirects: "1", format: "json", titles: [...new Set(chunk.map(([name]) => initialsOf(name)))].join("|") });
+      const data = await getJson(`https://en.wikipedia.org/w/api.php?${q}`);
+      const to = new Map((data.query?.redirects ?? []).map((r) => [r.from, r.to]));
+      for (const [name, title] of chunk) if (to.get(initialsOf(name)) === title) shortOf.set(name, [initialsOf(name)]);
+    } catch (err) {
+      console.log(`initials lookup: ${err.message}`);
+    }
+  }
   return (name) => {
     const title = titleOf.get(name);
     const e = found.get(title);
@@ -781,6 +823,7 @@ async function lookupPeople(names) {
       // Wikidata lists "politician" (Q82955) among their occupations.
       politician: e ? (e.claims?.P106 ?? []).some((c) => c.mainsnak?.datavalue?.value?.id === "Q82955") : null,
       aliases: e ? (e.aliases?.en ?? []).map((a) => a.value) : [],
+      short: shortOf.get(name) ?? [],
       offices: e ? officesOf(e).map((o) => ({ office: labels.get(o.q) ?? null, where: labels.get(o.where) ?? null, start: o.start, end: o.end })).filter((o) => o.office) : [],
       wikidataParty: /democrat/i.test(party) ? "D" : /republican/i.test(party) ? "R" : null,
       residence: places.get(placeOf(e, "P551")) ?? null,
@@ -827,7 +870,6 @@ const HISTORY_FIRST_DAY = "2025-07-20"; // both markets are open from here
 const RECOMPUTE_POLLS_EVERY = 7; // days, or when a new poll arrives
 
 const pct = (x) => (x == null ? null : Math.round(x * 1e4) / 100);
-const round1 = (x) => Math.round(x * 10) / 10;
 const addDays = (day, n) => new Date(new Date(`${day}T00:00:00Z`).getTime() + n * 864e5).toISOString().slice(0, 10);
 
 async function exportJson(path) {
@@ -1375,6 +1417,7 @@ const TASKS = [
   ["statepolls", taskStatePolls, 11],
   ["bank", taskBank, 11],
   ["backfill", taskBackfill, 11],
+  ["retag", taskRetag, 23],
   ["compact", taskCompact, 23],
   ["rescore", taskRescore, 11],
   ["model", taskModel, 11],

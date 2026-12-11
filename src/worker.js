@@ -89,6 +89,10 @@ async function exported(env, path) {
     ]);
     return json({ obs: obs.results, news: news.results });
   }
+  if (what === "items") {
+    // Headlines in pages of 2,000, for re-tagging: /export/items/<last id of the previous page>
+    return json((await env.DB.prepare("SELECT id, title, substr(text, 1, 400) AS text, people FROM items WHERE kind IN ('feed', 'gnews') AND id > ? ORDER BY id LIMIT 2000").bind(arg ?? "").all()).results);
+  }
   if (what === "people") return json((await env.DB.prepare("SELECT data FROM people").all()).results.map((r) => JSON.parse(r.data)));
   if (what === "polls") return json((await env.DB.prepare("SELECT * FROM polls").all()).results);
   if (what === "filings") return json((await env.DB.prepare("SELECT id, name, party, first_file, has_funds, person FROM filings WHERE person IS NOT NULL").all()).results);
@@ -109,6 +113,17 @@ async function ingest(env, table, rows) {
   const stmt = env.DB.prepare(`INSERT OR ${def.verb} INTO ${table}(${def.cols.join(",")}) VALUES(${marks})`);
   const results = await env.DB.batch(rows.map((r) => stmt.bind(...def.cols.map((c) => r[c] ?? null))));
   return json({ written: results.reduce((n, x) => n + (x.meta?.rows_written ?? 0), 0) });
+}
+
+// New people tags for stored headlines: [{ id, old, people }], old and people as JSON arrays.
+// Removes the old tags by their key, sets the new list, and adds the new tags.
+async function retag(env, rows) {
+  if (!Array.isArray(rows) || rows.length === 0 || rows.length > MAX_ROWS) return json({ error: `send 1-${MAX_ROWS} rows` }, 400);
+  const drop = env.DB.prepare("DELETE FROM item_people WHERE id = ?1 AND person IN (SELECT value FROM json_each(?2)) AND published = (SELECT coalesce(published, seen) FROM items WHERE id = ?1)");
+  const set = env.DB.prepare("UPDATE items SET people = ?2 WHERE id = ?1");
+  const add = env.DB.prepare("INSERT OR IGNORE INTO item_people(person, published, id, kind) SELECT je.value, coalesce(i.published, i.seen), i.id, i.kind FROM items i, json_each(i.people) je WHERE i.id = ?1");
+  await env.DB.batch(rows.flatMap((r) => [drop.bind(r.id, r.old), set.bind(r.id, r.people), add.bind(r.id)]));
+  return json({ written: rows.length });
 }
 
 // Keeps the price table small: old hourly prices become one row a day.
@@ -150,7 +165,8 @@ export default {
     if (request.method === "POST" && url.pathname.startsWith("/ingest/")) {
       if (!authed) return json({ error: "unauthorized" }, 401);
       const { rows } = await request.json();
-      return ingest(env, url.pathname.slice("/ingest/".length), rows);
+      const table = url.pathname.slice("/ingest/".length);
+      return table === "retag" ? retag(env, rows) : ingest(env, table, rows);
     }
     if (request.method === "GET" && url.pathname.startsWith("/export/")) {
       if (!authed) return json({ error: "unauthorized" }, 401);

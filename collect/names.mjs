@@ -65,17 +65,21 @@ const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const OFFICE = "(?:Gov\\.|Governor|Sen\\.|Senator|Rep\\.|Representative|Secretary|Sec\\.|Vice President|VP|Vice-President|Mayor)";
 
 // Other people and things that share a surname we match on.
-const NOT_THEM = /\bBen Shapiro\b|\bHaley Stevens\b|\bDe La Cruz\b|\bCruz Azul\b|\bPenelope Cruz\b|\bChristie's\b/g;
+const NOT_THEM = /\bWhite House\b|\bBen Shapiro\b|\bHaley Stevens\b|\bDe La Cruz\b|\bCruz Azul\b|\bPenelope Cruz\b|\bChristie's\b/g;
+
+const RACE = /\b2028\b|presiden/i;
 
 const surnameOf = (name) => fold(name).replace(/,?\s+(Jr\.?|Sr\.?|II|III)$/, "").split(" ").at(-1);
 const firstOf = (name) => fold(name).replace(/\./g, "").split(" ")[0];
 
 // The names a person is matched by, by one rule for everyone: their name, their Wikipedia
 // title, and Wikidata's other names for them that have two or more words ("J. D. Vance",
-// "Thomas Jonathan Ossoff") or are an all-capitals short form ("AOC").
+// "Thomas Jonathan Ossoff") or are an all-capitals short form, and their initials where
+// Wikipedia confirms them ("AOC").
 export function namesFor(p) {
   const out = new Set([p.name]);
   if (p.wiki) out.add(p.wiki.replace(/\s*\([^)]*\)\s*$/, ""));
+  for (const s of p.short ?? []) out.add(s);
   for (const a of p.aliases ?? []) {
     const t = a.trim();
     if (t.split(/\s+/).length >= 2 || /^[A-Z]{3,5}$/.test(t)) out.add(t);
@@ -89,7 +93,8 @@ export function namesFor(p) {
 // A person counts when:
 //  - one of their names appears anywhere, or
 //  - an office and their surname are in the headline ("Gov. Moore"), or
-//  - their surname alone is in the headline and their first name is somewhere in the item.
+//  - their surname alone is in the headline, and their first name is somewhere in the item
+//    or the item is about the race (it names 2028 or the presidency).
 // Surnames shared by two people, and "Jr." names, need one of their names.
 export function buildMatcher(roster, shared = []) {
   const count = new Map();
@@ -114,9 +119,10 @@ export function buildMatcher(roster, shared = []) {
     const t = fold(title).replace(NOT_THEM, "");
     const all = `${t} ${fold(text).replace(NOT_THEM, "")}`;
     const bare = all.replace(/\./g, "");
+    const race = RACE.test(all);
     const found = [];
     for (const r of rules) {
-      if (r.full.test(all) || r.office?.test(t) || (r.surname?.test(t) && r.first.test(bare))) found.push(r.id);
+      if (r.full.test(all) || r.office?.test(t) || (r.surname?.test(t) && (race || r.first.test(bare)))) found.push(r.id);
     }
     return found;
   };
