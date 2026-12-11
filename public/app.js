@@ -1,4 +1,4 @@
-import { buildMatchup, hashSeed, simulate } from "./sim.js?v=22";
+import { buildMatchup, hashSeed, simulate } from "./sim.js?v=23";
 
 const app = document.getElementById("app");
 const tip = document.getElementById("tip");
@@ -139,7 +139,10 @@ function clusterStories(rows) {
     g.urls.add(s.url);
     g.outlets.add(String(s.source ?? "").toLowerCase());
     for (const id of s.people ?? []) g.people.add(id);
-    if (at && at < (Date.parse(g.lead.published) || Infinity)) g.lead = s;
+    if (at && at < (Date.parse(g.lead.published) || Infinity)) {
+      g.lead = s;
+      g.at = at;
+    }
   }
   return groups
     .map((g) => ({ ...g.lead, people: [...g.people], outlets: g.outlets.size }))
@@ -572,7 +575,7 @@ const answers = new Map();
 
 function startWorker() {
   if (match.worker) return match.worker;
-  match.worker = new Worker("/simworker.js?v=22", { type: "module" });
+  match.worker = new Worker("/simworker.js?v=23", { type: "module" });
   match.worker.onmessage = ({ data }) => answers.get(data.key)?.(data.result);
   match.worker.onerror = (e) => {
     console.error("simulation thread", e.message);
@@ -969,7 +972,8 @@ document.addEventListener("mousemove", (e) => {
   const stateShape = e.target.closest?.(".st-map");
   if (stateShape && match.lastResult) {
     const s = match.lastResult.states.find((x) => x.id === stateShape.dataset.state);
-    const c = match.model.map.contests.find((x) => x.id === s.id);
+    const c = s && match.model.map.contests.find((x) => x.id === s.id);
+    if (!c) return;
     showTip(`<b>${esc(c.name)}</b><div class="kv"><span>${esc(lastName(match.model.people[match.shownDem].name))}</span><span>${(100 * s.demWin).toFixed(1)}%</span><span>Margin</span><span>${leanText(s.margin)}</span><span>Votes</span><span>${s.ev}</span><span>Decides</span><span>${(100 * s.tip).toFixed(1)}%</span></div>`, e.clientX, e.clientY);
     return;
   }
@@ -1005,7 +1009,7 @@ document.addEventListener("mousemove", (e) => {
     <span>Market share</span><span>${v(lookup.m)}</span>
     <span>Polls</span><span>${v(lookup.p)} ${f(lookup.pollFactor)}</span>
     <span>Attention</span><span>${v(lookup.a)} ${f(lookup.attentionFactor)}</span>
-    <span>Status</span><span>${STATUS[lookup.status]}${lookup.status === "said_no" && lookup.statusDated ? ` · ${esc(shortDate(lookup.statusSince))}` : ""}</span>
+    <span>Status</span><span>${STATUS[lookup.status] ?? STATUS.mentioned}${lookup.status === "said_no" && lookup.statusDated ? ` · ${esc(shortDate(lookup.statusSince))}` : ""}</span>
   </div>`, e.clientX, e.clientY);
 });
 
