@@ -858,7 +858,7 @@ async function matchupPage(demId, repId) {
       <div id="mresult"></div>
       <div id="mpolls"></div>
     </main>
-    <footer class="foot">If these two are the nominees · Model mood ${leanText(model.mood.center)} · Polls: <a class="credit" href="https://en.wikipedia.org/wiki/2028_United_States_presidential_election" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA)</footer>`;
+    <footer class="foot">If these two are the nominees · Model mood ${leanText(model.mood.center)} · Polls: <a class="credit" href="https://en.wikipedia.org/wiki/Nationwide_opinion_polling_for_the_2028_United_States_presidential_election" target="_blank" rel="noopener">Wikipedia</a> (CC BY-SA)</footer>`;
   drawControls();
   drawPolls();
   syncAddress();

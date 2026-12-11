@@ -394,15 +394,26 @@ async function taskPolls() {
   return { rows: rows.length };
 }
 
+// How many Wikipedia polls of one kind the last good read stamped. A read with under half
+// that many (a half-blanked table) sends nothing, so no row is stamped and none ages out.
+async function lastWikiCount(isState) {
+  const rows = (await exportJson("polls")).filter((r) => r.source === "wikipedia" && Boolean(r.state) === isState);
+  const newest = rows.reduce((m, r) => (r.created > m ? r.created : m), "");
+  const count = { D: 0, R: 0 };
+  for (const r of rows) if (r.created === newest) count[/republican/i.test(r.subject) ? "R" : "D"]++;
+  return count;
+}
+
 async function taskWikiPolls() {
+  const last = await lastWikiCount(false);
   const rows = [];
   let skipped = 0;
   for (const [page, party] of [["Democratic", "D"], ["Republican", "R"]]) {
-    const u = `https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&page=Nationwide_opinion_polling_for_the_2028_${page}_Party_presidential_primaries`;
+    const u = `https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&redirects=1&page=Nationwide_opinion_polling_for_the_2028_${page}_Party_presidential_primaries`;
     const data = await getJson(u, { timeout: 30000, tries: 3 });
     const parsed = parseWikiPolls(data.parse.wikitext["*"], party);
     // A format change would show up here, before bad rows reach the score.
-    if (parsed.polls.length < 50) throw new Error(`only ${parsed.polls.length} ${page} polls parsed`);
+    if (parsed.polls.length < Math.max(50, last[party] / 2)) throw new Error(`only ${parsed.polls.length} ${page} polls parsed (last good ${last[party]}); none sent`);
     skipped += parsed.skipped;
     rows.push(...parsed.polls.map((p) => ({ ...p, created: today, answers: JSON.stringify(p.answers) })));
   }
@@ -411,13 +422,14 @@ async function taskWikiPolls() {
 }
 
 async function taskStatePolls() {
+  const last = await lastWikiCount(true);
   const rows = [];
   let skipped = 0;
   for (const [page, party] of [["Democratic", "D"], ["Republican", "R"]]) {
-    const u = `https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&page=Statewide_opinion_polling_for_the_2028_${page}_Party_presidential_primaries`;
+    const u = `https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&redirects=1&page=Statewide_opinion_polling_for_the_2028_${page}_Party_presidential_primaries`;
     const data = await getJson(u, { timeout: 30000, tries: 3 });
     const parsed = parseStatePolls(data.parse.wikitext["*"], party);
-    if (parsed.polls.length < 10) throw new Error(`only ${parsed.polls.length} ${page} state polls parsed`);
+    if (parsed.polls.length < Math.max(10, last[party] / 2)) throw new Error(`only ${parsed.polls.length} ${page} state polls parsed (last good ${last[party]}); none sent`);
     skipped += parsed.skipped;
     rows.push(...parsed.polls.map((p) => ({ ...p, created: today, answers: JSON.stringify(p.answers) })));
   }
@@ -587,7 +599,7 @@ async function taskBank() {
     s.price = Math.max(s.price ?? 0, m.value);
   }
 
-  const pollRows = await exportJson("polls");
+  const pollRows = currentPolls(await exportJson("polls"));
   for (const r of pollRows) for (const a of JSON.parse(r.answers)) if (!names.has(slug(a.choice))) names.set(slug(a.choice), a.choice);
   const pollsters = new Map();
   for (const p of cleanPolls(pollRows.filter((r) => !r.state))) {
@@ -603,21 +615,57 @@ async function taskBank() {
   }
   for (const [id, set] of pollsters) signals[id].joinPollsters = set.size;
 
-  const listed = new Map();
+  // Wikipedia's lists are open to anyone's edits, so they are read with two guards. A read
+  // with under half the names of the last good one (a blanked page, a new layout) is set
+  // aside and the last good read stands in. And a name's status, joining or leaving counts
+  // only once two reads in a row agree, so one edit, reverted, changes nothing here.
+  const lists = (await exportJson("snapshot/wikilists").catch(() => null)) ?? null;
+  const reads = {};
+  const setAside = [];
   for (const [page, party] of [["Democratic", "D"], ["Republican", "R"]]) {
-    const data = await getJson(`https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&page=2028_${page}_Party_presidential_primaries`, { timeout: 30000, tries: 3 });
-    const rows = parseCandidateSections(data.parse.wikitext["*"]);
-    // A format change would show up here, before the bank empties out.
-    if (rows.length < 10) throw new Error(`only ${rows.length} names on the ${page} page`);
-    for (const r of rows) {
-      const id = byTitle.get(r.title) ?? slug(r.name);
-      listed.set(id, r);
-      const s = sig(id, party, r.name);
-      s.party = party;
-      s.wiki = r.status;
-      s.wikiDate = r.date;
+    let rows = null;
+    try {
+      const data = await getJson(`https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&redirects=1&page=2028_${page}_Party_presidential_primaries`, { timeout: 30000, tries: 3 });
+      rows = parseCandidateSections(data.parse.wikitext["*"]);
+    } catch (err) {
+      console.log(`${page} list: ${err.message}`);
     }
+    const last = lists?.reads?.[party] ?? null;
+    if (!rows || rows.length < Math.max(10, (last?.length ?? 0) / 2)) {
+      setAside.push(`${page} ${rows?.length ?? "unread"}`);
+      rows = last ?? [];
+    }
+    reads[party] = rows;
   }
+  const entryOf = new Map();
+  const statusIn = (rowsByParty) => {
+    const out = new Map();
+    for (const party of ["D", "R"]) for (const r of rowsByParty?.[party] ?? []) {
+      const id = byTitle.get(r.title) ?? slug(r.name);
+      out.set(id, r.status);
+      if (rowsByParty === reads) entryOf.set(id, { ...r, party });
+      else if (!entryOf.has(id)) entryOf.set(id, { ...r, party });
+    }
+    return out;
+  };
+  const nowRead = statusIn(reads);
+  const lastRead = lists ? statusIn(lists.reads) : nowRead;
+  const confirmed = {};
+  for (const id of new Set([...nowRead.keys(), ...lastRead.keys(), ...Object.keys(lists?.confirmed ?? {})])) {
+    const value = nowRead.get(id) === lastRead.get(id) ? nowRead.get(id) ?? null : lists?.confirmed?.[id] ?? null;
+    if (value) confirmed[id] = value;
+  }
+  const listed = new Map();
+  for (const [id, status] of Object.entries(confirmed)) {
+    const r = entryOf.get(id);
+    if (!r) continue;
+    listed.set(id, r);
+    const s = sig(id, r.party, r.name);
+    s.party = r.party;
+    s.wiki = status;
+    s.wikiDate = r.status === status ? r.date : null;
+  }
+  await send("snapshots", [{ key: "wikilists", json: JSON.stringify({ updated: stamp, reads, confirmed }), updated: stamp }], 1);
 
   const next = updateBank(bank ?? {}, signals, today, new Set(Object.keys(INELIGIBLE)));
   for (const [id, e] of Object.entries(next)) e.name = people.get(id)?.name ?? names.get(id) ?? bank?.[id]?.name ?? id;
@@ -626,7 +674,7 @@ async function taskBank() {
   // are a month old (offices change).
   const active = Object.keys(next).filter((id) => next[id].active);
   const stale = (p) => !p.looked || addDays(p.looked, LOOKUP_EVERY_DAYS) <= today;
-  const needs = active.filter((id) => !people.has(id) || people.get(id).offices === undefined || people.get(id).aliases === undefined || stale(people.get(id)));
+  const needs = active.filter((id) => !people.has(id) || people.get(id).birthplace === undefined || stale(people.get(id)));
   const lookupName = (id) => listed.get(id)?.title ?? people.get(id)?.wiki ?? next[id].name;
   const details = needs.length ? await lookupPeople(needs.map(lookupName)) : null;
   const changed = [];
@@ -634,7 +682,7 @@ async function taskBank() {
     const was = people.get(id);
     const p = { ...was, id, name: was?.name ?? next[id].name, party: next[id].party };
     if (needs.includes(id)) Object.assign(p, Object.fromEntries(Object.entries(details(lookupName(id))).filter(([k, v]) => v != null || p[k] === undefined)), { looked: today });
-    const home = officeHome(p) ?? (listed.get(id)?.homes ?? []).map((h) => STATE_IDS.get(h)).find(Boolean) ?? null;
+    const home = homeOf(p, listed.get(id)?.homes);
     if (!was || needs.includes(id) || home !== p.home) {
       p.home = home;
       changed.push(p);
@@ -648,7 +696,7 @@ async function taskBank() {
   const left = [...before].filter((id) => !next[id]?.active);
   useBank(next);
   const count = (party) => active.filter((id) => next[id].party === party).length;
-  return { rows: changed.length, note: `D ${count("D")}, R ${count("R")}; joined ${joined.length}${joined.length < 12 ? ` (${joined.join(", ")})` : ""}; left ${left.length}${left.length && left.length < 12 ? ` (${left.join(", ")})` : ""}` };
+  return { rows: changed.length, note: `${setAside.length ? `Wikipedia read set aside (${setAside.join(", ")}), last good used; ` : ""}D ${count("D")}, R ${count("R")}; joined ${joined.length}${joined.length < 12 ? ` (${joined.join(", ")})` : ""}; left ${left.length}${left.length && left.length < 12 ? ` (${left.join(", ")})` : ""}` };
 }
 
 // Finds a person's page, following redirects ("Greg Bovino" lives at "Gregory Bovino").
@@ -691,11 +739,37 @@ async function lookupPeople(names) {
     .map((c) => ({ q: itemOf(c.mainsnak), where: itemOf(c.qualifiers?.P768?.[0]), start: day(c.qualifiers?.P580?.[0]?.datavalue?.value?.time), end: day(c.qualifiers?.P582?.[0]?.datavalue?.value?.time) }))
     .sort((a, b) => (b.start ?? "").localeCompare(a.start ?? ""));
   const labels = new Map();
-  const wanted = [...new Set([...found.values()].flatMap((e) => [...officesOf(e).flatMap((o) => [o.q, o.where]), ...(e.claims?.P102 ?? []).map((c) => itemOf(c.mainsnak))]).filter(Boolean))];
-  for (let i = 0; i < wanted.length; i += 50) {
-    const q = new URLSearchParams({ action: "wbgetentities", ids: wanted.slice(i, i + 50).join("|"), props: "labels", languages: "en", format: "json" });
-    const data = await getJson(`https://www.wikidata.org/w/api.php?${q}`);
-    for (const e of Object.values(data.entities ?? {})) if (e.labels?.en) labels.set(e.id, e.labels.en.value);
+  const places = new Map(); // a place's name and description ("city in Maine, United States")
+  const placeOf = (e, prop) => itemOf(e?.claims?.[prop]?.find((c) => c.rank !== "deprecated")?.mainsnak);
+  const wanted = [...new Set([...found.values()].flatMap((e) => [...officesOf(e).flatMap((o) => [o.q, o.where]), ...(e.claims?.P102 ?? []).map((c) => itemOf(c.mainsnak)), placeOf(e, "P551"), placeOf(e, "P19")]).filter(Boolean))];
+  // A place whose name and description name no state ("New York City; most populous city in
+  // the United States") takes on what its "located in" (P131) item says, up to 3 steps up.
+  const parentOf = new Map();
+  const fetchPlaces = async (ids) => {
+    for (let i = 0; i < ids.length; i += 50) {
+      const q = new URLSearchParams({ action: "wbgetentities", ids: ids.slice(i, i + 50).join("|"), props: "labels|descriptions|claims", languages: "en", format: "json" });
+      const data = await getJson(`https://www.wikidata.org/w/api.php?${q}`);
+      for (const e of Object.values(data.entities ?? {})) {
+        if (e.labels?.en) labels.set(e.id, e.labels.en.value);
+        places.set(e.id, `${e.labels?.en?.value ?? ""}; ${e.descriptions?.en?.value ?? ""}`);
+        const up = placeOf(e, "P131");
+        if (up) parentOf.set(e.id, up);
+      }
+    }
+  };
+  await fetchPlaces(wanted);
+  const homePlaces = [...new Set([...found.values()].flatMap((e) => [placeOf(e, "P551"), placeOf(e, "P19")]).filter(Boolean))];
+  for (let step = 0; step < 3; step++) {
+    const open = homePlaces.filter((id) => !stateIn(places.get(id)));
+    const ups = [...new Set(open.map((id) => parentOf.get(id)).filter((up) => up && !places.has(up)))];
+    if (ups.length) await fetchPlaces(ups);
+    for (const id of open) {
+      const up = parentOf.get(id);
+      if (!up) continue;
+      places.set(id, `${places.get(id)}; ${places.get(up) ?? ""}`);
+      if (parentOf.has(up)) parentOf.set(id, parentOf.get(up));
+      else parentOf.delete(id);
+    }
   }
   return (name) => {
     const title = titleOf.get(name);
@@ -709,18 +783,21 @@ async function lookupPeople(names) {
       aliases: e ? (e.aliases?.en ?? []).map((a) => a.value) : [],
       offices: e ? officesOf(e).map((o) => ({ office: labels.get(o.q) ?? null, where: labels.get(o.where) ?? null, start: o.start, end: o.end })).filter((o) => o.office) : [],
       wikidataParty: /democrat/i.test(party) ? "D" : /republican/i.test(party) ? "R" : null,
+      residence: places.get(placeOf(e, "P551")) ?? null,
+      birthplace: places.get(placeOf(e, "P19")) ?? null,
     };
   };
 }
 
 // A state named in a label, not a city that shares its name.
-const stateIn = (text) => STATE_IDS.get(text?.match(STATE_NAME_RE)?.[1]) ?? null;
+const stateIn = (text) => (/Washington, D\.?C\.?|District of Columbia/.test(text ?? "") ? "DC" : STATE_IDS.get(text?.match(STATE_NAME_RE)?.[1]) ?? null);
 
 // Job and home state from Wikidata's offices, by one rule for everyone. Their newest office is
 // the one with the latest start date (offices with no dates are often stale, so they only
 // count when nothing is dated). Job: that office, "-elect" before it starts, "Former" once it
-// has ended; with no office, Wikidata's one-line description. Home: that office's state, or
-// where it has none (a national office), the state Wikipedia's candidate list gives.
+// has ended; with no office, Wikidata's one-line description. Home, the first of: that
+// office's state; the state Wikipedia's candidate list gives; the state of the latest office
+// that had one; the state they live in; the state they were born in.
 const newestOffice = (p) => (p.offices ?? []).find((o) => o.start) ?? p.offices?.[0] ?? null;
 function officeText(o) {
   const st = !stateIn(o.office) && o.where ? [...STATE_IDS].find(([, id]) => id === stateIn(o.where))?.[0] : null;
@@ -732,10 +809,16 @@ function jobOf(p) {
   if (o.start && o.start > today) return `${officeText(o)}-elect`;
   return !o.end || o.end > today ? officeText(o) : `Former ${officeText(o)}`;
 }
-const officeHome = (p) => {
-  const o = newestOffice(p);
-  return o ? stateIn(o.office) ?? stateIn(o.where) : null;
-};
+const officeState = (o) => (o ? stateIn(o.office) ?? stateIn(o.where) : null);
+function homeOf(p, listedPlaces) {
+  const dated = (p.offices ?? []).filter((o) => o.start);
+  return officeState(newestOffice(p))
+    ?? (listedPlaces ?? []).map((h) => STATE_IDS.get(h)).find(Boolean)
+    ?? dated.map(officeState).find(Boolean)
+    ?? stateIn(p.residence)
+    ?? stateIn(p.birthplace)
+    ?? null;
+}
 
 // ---------- scoring ----------
 
@@ -751,6 +834,17 @@ async function exportJson(path) {
   if (DRY && path.startsWith("snapshot/") && dryStore.has(path.slice(9))) return JSON.parse(dryStore.get(path.slice(9)));
   const res = await get(`${INGEST_URL}/export/${path}`, { timeout: 30000, tries: 3, headers: { authorization: `Bearer ${INGEST_KEY}` } });
   return res.json();
+}
+
+// Every successful read of Wikipedia's poll tables re-stamps the rows it finds. A row not
+// re-stamped within 3 days of the newest one is no longer on the page (an edit that added a
+// poll was reverted, say), so it stops counting. Other sources' rows always count.
+const STALE_WIKI_DAYS = 3;
+function currentPolls(rows) {
+  const newest = {};
+  const group = (r) => (r.state ? "state" : "national");
+  for (const r of rows) if (r.source === "wikipedia" && r.created > (newest[group(r)] ?? "")) newest[group(r)] = r.created;
+  return rows.filter((r) => r.source !== "wikipedia" || r.created >= addDays(newest[group(r)], -STALE_WIKI_DAYS));
 }
 
 // Status comes from Wikipedia's candidate lists through the bank; anyone not listed there
@@ -796,7 +890,7 @@ function statesSnapshot(statePolls) {
 async function taskRescore() {
   if (!markets.poly.length) await loadPoly();
   if (!markets.kalshi.length) await loadKalshi();
-  const pollRows = await exportJson("polls");
+  const pollRows = currentPolls(await exportJson("polls"));
   // State polls are kept out of the national score: each state is its own small race.
   const polls = cleanPolls(pollRows.filter((r) => !r.state));
   const statePolls = cleanStates(pollRows);
@@ -1063,6 +1157,25 @@ async function partyMarkets() {
   return out;
 }
 
+// Where Wikipedia keeps head-to-head polls: the pages it has used, plus any page its search
+// finds titled as 2028 presidential polling, so a renamed or split page is still read.
+const MATCHUP_PAGES = [
+  "2028 United States presidential election",
+  "Nationwide opinion polling for the 2028 United States presidential election",
+  "Statewide opinion polling for the 2028 United States presidential election",
+];
+async function matchupPages() {
+  const titles = new Set(MATCHUP_PAGES);
+  try {
+    const q = new URLSearchParams({ action: "query", list: "search", srsearch: 'intitle:"2028 United States presidential election" polling', srnamespace: "0", srlimit: "20", format: "json" });
+    const data = await getJson(`https://en.wikipedia.org/w/api.php?${q}`);
+    for (const r of data.query?.search ?? []) if (/opinion polling for the 2028 United States presidential election/i.test(r.title)) titles.add(r.title);
+  } catch (err) {
+    console.log(`matchup page search: ${err.message}`);
+  }
+  return [...titles];
+}
+
 async function taskModel() {
   if (!markets.poly.length) await loadPoly();
   if (!markets.kalshi.length) await loadKalshi();
@@ -1092,11 +1205,27 @@ async function taskModel() {
   }
 
   // Polls of pairings.
-  const page = await getJson("https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&page=2028_United_States_presidential_election", { timeout: 30000, tries: 3 });
   // Anyone the collector has ever seen (followed now or not) can be placed in a pairing.
   const partyOf = (id) => bank?.[id]?.party ?? people.get(id)?.party ?? people.get(id)?.wikidataParty;
-  const matchups = parseMatchups(page.parse.wikitext["*"], partyOf);
-  if (matchups.length < 20) throw new Error(`only ${matchups.length} matchup polls parsed`);
+  const read = [];
+  for (const title of await matchupPages()) {
+    try {
+      const page = await getJson(`https://en.wikipedia.org/w/api.php?action=parse&format=json&prop=wikitext&redirects=1&page=${encodeURIComponent(title)}`, { timeout: 30000, tries: 3 });
+      read.push(...parseMatchups(page.parse.wikitext["*"], partyOf));
+    } catch (err) {
+      console.log(`matchup page ${title}: ${err.message}`);
+    }
+  }
+  const seenPoll = new Set();
+  const fresh = read.filter((r) => {
+    const k = `${r.dem}|${r.rep}|${r.third}|${r.state}|${r.pollster}|${r.end}`;
+    return !seenPoll.has(k) && seenPoll.add(k);
+  });
+  // A read with under half the polls of the last good one is set aside for the last good.
+  const lastGood = await exportJson("snapshot/matchups").catch(() => null);
+  const useFresh = fresh.length >= Math.max(10, (lastGood?.rows?.length ?? 0) / 2);
+  const matchups = useFresh ? fresh : lastGood?.rows ?? fresh;
+  if (useFresh) await send("snapshots", [{ key: "matchups", json: JSON.stringify({ updated: stamp, rows: fresh }), updated: stamp }], 1);
   // How much each poll counts besides its age: the pollster's grade, halved if sponsored.
   for (const m of matchups) {
     const r = pollsterRating(m.pollster);
@@ -1199,7 +1328,7 @@ async function taskModel() {
 
   await send("snapshots", [{ key: "model", json: JSON.stringify(model), updated: stamp }], 1);
   const m = model.mood;
-  return { rows: 1, note: `mood D${m.center >= 0 ? "+" : ""}${m.center} (fundamentals ${m.fundamentals.toFixed(1)}, markets ${m.market?.toFixed(1)}, polls ${m.pollLevel?.toFixed(1)}); likely pairings D ${(100 * (m.modelShare ?? 0)).toFixed(1)}% vs markets ${(100 * (m.marketShare ?? 0)).toFixed(1)}%; ${matchups.length} matchup polls; ${win.length}x${win[0].length} pairings` };
+  return { rows: 1, note: `mood D${m.center >= 0 ? "+" : ""}${m.center} (fundamentals ${m.fundamentals.toFixed(1)}, markets ${m.market?.toFixed(1)}, polls ${m.pollLevel?.toFixed(1)}); likely pairings D ${(100 * (m.modelShare ?? 0)).toFixed(1)}% vs markets ${(100 * (m.marketShare ?? 0)).toFixed(1)}%; ${matchups.length} matchup polls${useFresh ? "" : " (last good: fresh read had " + fresh.length + ")"}; ${win.length}x${win[0].length} pairings` };
 }
 
 // ---------- upkeep ----------

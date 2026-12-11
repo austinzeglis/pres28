@@ -226,53 +226,68 @@ export function parseWikiPolls(wikitext, party, state = null) {
   return { polls, skipped };
 }
 
-// The presidential page keeps one table per pairing under "General election".
+// Every head-to-head table on a page, found by what the table holds, not where it sits: a
+// "Poll source" column and candidate columns that link to a person. Who is the Democrat and
+// who the Republican comes from partyOf (the collector's own records), so a renamed heading,
+// a moved section or a split page changes nothing. A state heading above a table (a section
+// named for the state) marks its polls as that state's; otherwise they are national.
+// A third candidate column marks the poll as a three-way race.
 export function parseMatchups(wikitext, partyOf) {
-  const text = wikitext.replace(/<ref[^>]*\/>/g, "").replace(/<ref[\s\S]*?<\/ref>/g, "");
-  const start = text.search(/^==+\s*General election\s*==+\s*$/m);
-  if (start < 0) return [];
-  const notes = text.search(/^==\s*Notes\s*==\s*$/m);
-  const body = text.slice(start, notes > start ? notes : undefined);
-  const parts = body.split(/^(=+)[ ]*([^=\n]+?)[ ]*\1[ ]*$/m);
+  const text = wikitext.replace(/<!--[\s\S]*?-->/g, "").replace(/<ref[^>]*\/>/g, "").replace(/<ref[\s\S]*?<\/ref>/g, "");
+  const headings = [...text.matchAll(/^(=+)[ ]*([^=\n]+?)[ ]*\1[ ]*$/gm)].map((m) => ({ at: m.index, level: m[1].length, title: plain(m[2]) }));
+  // The nearest state heading above, unless a top-level section starts in between.
+  const stateAt = (at) => {
+    for (let i = headings.length - 1; i >= 0; i--) {
+      if (headings[i].at > at) continue;
+      if (STATE_CODES[headings[i].title]) return STATE_CODES[headings[i].title];
+      if (headings[i].level <= 2) return null;
+    }
+    return null;
+  };
   const rows = [];
-  let state = null;
-  for (let i = 1; i < parts.length; i += 3) {
-    const title = parts[i + 1];
-    const content = parts[i + 2];
-    if (/^nationwide$/i.test(title)) { state = null; continue; }
-    if (/^statewide$/i.test(title)) continue;
-    if (STATE_CODES[title]) { state = STATE_CODES[title]; continue; }
-    if (!/\bvs\.?\s/i.test(title)) continue;
-    const names = title.split(/\s+vs\.?\s+/i).map((n) => n.replace(/\s+as an? .*$/i, "").trim());
-    const dem = names.map((n) => slug(n)).find((id) => partyOf(id) === "D");
-    const rep = names.map((n) => slug(n)).find((id) => partyOf(id) === "R");
-    if (!dem || !rep) continue;
-    const third = names.length > 2 ? names[2] : null;
-    const table = content.match(/\{\|[\s\S]*?\n\|\}/)?.[0];
-    if (!table) continue;
+  for (const m of text.matchAll(/\{\|[\s\S]*?\n\|\}/g)) {
+    const table = m[0];
     const blocks = table.split(/\n\|-[^\n]*/);
     const head = blocks.find((b) => /Poll source/i.test(b));
     if (!head) continue;
-    const heads = head.split(/\n\s*!/).slice(1).map((h) => plain(h));
-    const colOf = (id) => heads.findIndex((h) => id.split("-").filter((w) => w !== "jr").some((w) => w.length > 2 && h.toLowerCase().includes(w)) );
-    const demAt = colOf(dem);
-    const repAt = colOf(rep);
-    if (demAt < 0 || repAt < 0 || demAt === repAt) continue;
+    const rawHeads = head.split(/\n\s*!/).slice(1);
+    // Candidate columns: a header linking to a person the collector can place in a party.
+    const cands = [];
+    rawHeads.forEach((h, col) => {
+      const target = h.match(/\[\[([^\]|]+)(?:\|[^\]]*)?\]\]/)?.[1];
+      if (!target || /party|poll|sample|margin|undecided|other/i.test(target)) return;
+      const id = slug(target.replace(/\s*\([^)]*\)\s*$/, ""));
+      const party = partyOf(id);
+      if (party === "D" || party === "R") cands.push({ col, id, party });
+      else if (/\((?:I|L|G|independent)\)|independent/i.test(h)) cands.push({ col, id, party: "other" });
+    });
+    const dem = cands.find((c) => c.party === "D");
+    const rep = cands.find((c) => c.party === "R");
+    if (!dem || !rep || cands.length < 2) continue;
+    const third = cands.find((c) => c !== dem && c !== rep);
+    const state = stateAt(m.index);
     for (const row of blocks) {
       if (row === head || /colspan/i.test(row) || /^\s*!/.test(row.trim())) continue;
       const cells = `\n${row}`.split(/\n\s*\|(?![-}])/).slice(1);
-      if (cells.length < Math.max(demAt, repAt) + 1) continue;
+      if (cells.length < Math.max(dem.col, rep.col) + 1) continue;
       const source = cellBody(cells[0]);
       const link = source.match(/\[(https?:\/\/\S+)\s+([^\]]+)\]/);
       const dates = parseDates(plain(cellBody(cells[1])));
       const pollster = plain(link ? link[2] : source);
-      const demPct = parsePct(cellBody(cells[demAt]));
-      const repPct = parsePct(cellBody(cells[repAt]));
+      const demPct = parsePct(cellBody(cells[dem.col]));
+      const repPct = parsePct(cellBody(cells[rep.col]));
       if (!pollster || !dates || demPct == null || repPct == null) continue;
       const { n, population } = parseSample(cellBody(cells[2]));
       const partisan = source.match(/\((R|D)\)/)?.[1] ?? null;
-      rows.push({ dem, rep, third, state, pollster, url: link?.[1] ?? null, end: dates.end, n, population, demPct, repPct, partisan });
+      rows.push({ dem: dem.id, rep: rep.id, third: third ? third.id : null, state, pollster, url: link?.[1] ?? null, end: dates.end, n, population, demPct, repPct, partisan });
     }
   }
-  return rows.sort((a, b) => (a.end < b.end ? 1 : -1));
+  // The same poll can sit on two pages; keep one.
+  const seen = new Set();
+  return rows
+    .filter((r) => {
+      const k = `${r.dem}|${r.rep}|${r.third}|${r.state}|${r.pollster}|${r.end}`;
+      return !seen.has(k) && seen.add(k);
+    })
+    .sort((a, b) => (a.end < b.end ? 1 : -1));
 }
